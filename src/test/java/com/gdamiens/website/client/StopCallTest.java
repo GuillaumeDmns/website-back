@@ -36,7 +36,8 @@ class StopCallTest {
         Instant expected = Instant.parse("2026-10-10T08:02:00Z");
         String answer = SiriJson.newPlatform(SiriJson.stopMonitoring(List.of(new SiriJson.Visit("C01742", "Marne-la-Vallée", aimed, expected,
             "2", "UPAC", "154023", "Châtelet-Les Halles"))));
-        assertThat(answer).contains("\"DestinationName\":{\"value\":\"Marne-la-Vallée\"}", "RecordedCalls", "IVTR_NG_HET:ResponseMessage::");
+        assertThat(answer).contains("\"DestinationName\":{\"value\":\"Marne-la-Vallée\"}", "RecordedCalls", "IVTR_NG_HET:ResponseMessage::",
+            "\"JourneyPatternName\":{\"value\":\"UPAC\"}").doesNotContain("JourneyNote");
 
         IDFMResponse response = PrimRealtimeClient.SIRI_JSON.readValue(answer, IDFMResponse.class);
         StopCall call = StopCall.from(response.getSiri().getServiceDelivery().getStopMonitoringDelivery().getFirst().getMonitoredStopVisit()
@@ -49,6 +50,20 @@ class StopCallTest {
         assertThat(call.journeyNote()).isEqualTo("UPAC");
         assertThat(call.vehicleJourneyName()).isEqualTo("154023");
         assertThat(call.stopName()).isEqualTo("Châtelet-Les Halles");
+    }
+
+    @Test
+    void readsTheMissionCodeOfTheJourneyPatternNameGivenAsText() {
+        String answer = SiriJson.newPlatform(SiriJson.stopMonitoring(List.of(new SiriJson.Visit("C01742", "Marne-la-Vallée",
+            Instant.parse("2026-10-10T08:00:00Z"), null, "2", "UPAC", "154023", "Châtelet-Les Halles"))))
+            .replace("\"JourneyPatternName\":{\"value\":\"UPAC\"}", "\"JourneyPatternName\":\"UPAC\"");
+        assertThat(answer).contains("\"JourneyPatternName\":\"UPAC\"");
+
+        IDFMResponse response = PrimRealtimeClient.SIRI_JSON.readValue(answer, IDFMResponse.class);
+        StopCall call = StopCall.from(response.getSiri().getServiceDelivery().getStopMonitoringDelivery().getFirst().getMonitoredStopVisit()
+            .getFirst());
+
+        assertThat(call.journeyNote()).isEqualTo("UPAC");
     }
 
     @Test

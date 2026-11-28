@@ -146,6 +146,11 @@ public final class SiriJson {
 
     private static void newJourney(ObjectNode journey) {
         journey.remove(List.of("RecordedAtTime", "ProductCategoryRef"));
+        // JourneyNote is gone, a train's mission code comes in JourneyPatternName
+        JsonNode note = journey.remove("JourneyNote");
+        if (note != null && note.size() > 0) {
+            journey.set("JourneyPatternName", note.get(0));
+        }
         journey.putObject("PublishedLineName").put("value", "Ligne");
         journey.putObject("OriginName").put("value", "Origine");
         journey.putObject("DirectionName").put("value", "Direction");

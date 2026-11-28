@@ -202,6 +202,19 @@ class VehicleServiceTest {
     }
 
     @Test
+    void aTrainIsNamedByItsJourneyPatternNameOnTheNewRealTimePlatform() {
+        // IDFM's new platform gives the mission code in JourneyPatternName, no more in JourneyNote
+        trip("T-DIRECT", null, W1, -5, M, 3, P, 11);
+        feed(train("SNCF-2", null, call(M, 3, 4), call(P, 11, 12)),
+            journey -> journey.putObject("JourneyPatternName").put("value", "SEPT"));
+
+        Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
+
+        assertThat(vehicle.name()).isEqualTo("SEPT");
+        assertThat(vehicle.fromStopId()).isEqualTo(W1.id());
+    }
+
+    @Test
     void theCallsAlreadyMadeWinOverTheSchedule() {
         // The schedule says N2, the real time says it left N1 three minutes ago
         trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
