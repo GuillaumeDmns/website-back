@@ -18,6 +18,7 @@ import com.gdamiens.website.client.siri.EstimatedCall;
 import com.gdamiens.website.client.siri.EstimatedCalls;
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
 import com.gdamiens.website.client.siri.JourneyNote;
+import com.gdamiens.website.client.siri.JourneyPatternName;
 import com.gdamiens.website.client.siri.RecordedCall;
 import com.gdamiens.website.client.siri.RecordedCalls;
 import com.gdamiens.website.client.siri.StopPointRef;
@@ -51,6 +52,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -456,16 +458,16 @@ public class VehicleService {
         // A stop area ref (STIF:StopArea:SP:<id>:) may directly be the GTFS one
         String destinationId = destinationRef == null ? null
             : Optional.ofNullable(stopArea(destinationRef, quayStopAreas)).orElse(destinationRef);
-        String name = Optional.ofNullable(journey.getVehicleJourneyName()).orElse(List.of()).stream()
-            .map(VehicleJourneyName::getValue).filter(StringUtils::isNotBlank).findFirst()
-            .or(() -> Optional.ofNullable(journey.getJourneyNote()).orElse(List.of()).stream()
-                .map(JourneyNote::getValue).filter(StringUtils::isNotBlank).findFirst())
-            .orElse(null);
-        String number = Stream.concat(
+        // The train's number or mission code; JourneyPatternName replaces JourneyNote on IDFM's new real-time platform
+        List<String> names = Stream.of(
                 Optional.ofNullable(journey.getVehicleJourneyName()).orElse(List.of()).stream().map(VehicleJourneyName::getValue),
-                Optional.ofNullable(journey.getJourneyNote()).orElse(List.of()).stream().map(JourneyNote::getValue))
-            .filter(DepartureService::isTrainNumber)
-            .findFirst().orElse(null);
+                Optional.ofNullable(journey.getJourneyNote()).orElse(List.of()).stream().map(JourneyNote::getValue),
+                Optional.ofNullable(journey.getJourneyPatternName()).orElse(List.of()).stream().map(JourneyPatternName::getValue))
+            .flatMap(Function.identity())
+            .filter(StringUtils::isNotBlank)
+            .toList();
+        String name = names.isEmpty() ? null : names.getFirst();
+        String number = names.stream().filter(DepartureService::isTrainNumber).findFirst().orElse(null);
         return new Run(id, name, number, destination(journey), destinationId, calls, recorded(journey, quayStopAreas));
     }
 

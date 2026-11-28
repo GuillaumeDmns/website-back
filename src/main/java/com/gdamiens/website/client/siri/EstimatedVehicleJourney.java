@@ -29,6 +29,7 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
     "OperatorRef",
     "ProductCategoryRef",
     "JourneyNote",
+    "JourneyPatternName",
     "FirstOrLastJourney",
     "RecordedCalls",
     "EstimatedCalls",
@@ -67,6 +68,8 @@ public class EstimatedVehicleJourney {
     private ProductCategoryRef productCategoryRef;
     @JsonProperty("JourneyNote")
     private List<JourneyNote> journeyNote = null;
+    @JsonProperty("JourneyPatternName")
+    private List<JourneyPatternName> journeyPatternName = null;
     @JsonProperty("FirstOrLastJourney")
     private FirstOrLastJourneyEnum firstOrLastJourney;
     @JsonProperty("RecordedCalls")
@@ -226,6 +229,16 @@ public class EstimatedVehicleJourney {
     @JsonProperty("JourneyNote")
     public void setJourneyNote(List<JourneyNote> journeyNote) {
         this.journeyNote = journeyNote;
+    }
+
+    @JsonProperty("JourneyPatternName")
+    public List<JourneyPatternName> getJourneyPatternName() {
+        return journeyPatternName;
+    }
+
+    @JsonProperty("JourneyPatternName")
+    public void setJourneyPatternName(List<JourneyPatternName> journeyPatternName) {
+        this.journeyPatternName = journeyPatternName;
     }
 
     @JsonProperty("FirstOrLastJourney")

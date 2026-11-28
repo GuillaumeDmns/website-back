@@ -5,6 +5,7 @@ import com.gdamiens.website.client.siri.DestinationDisplay;
 import com.gdamiens.website.client.siri.DestinationName;
 import com.gdamiens.website.client.siri.DirectionName;
 import com.gdamiens.website.client.siri.JourneyNote;
+import com.gdamiens.website.client.siri.JourneyPatternName;
 import com.gdamiens.website.client.siri.LineRef;
 import com.gdamiens.website.client.siri.MonitoredCall;
 import com.gdamiens.website.client.siri.MonitoredStopVisit;
@@ -30,7 +31,8 @@ import java.util.stream.Stream;
  * @param destination        destination name, else its display, else the direction
  * @param platform           null when unknown
  * @param vehicleJourneyName SNCF train number or mission code
- * @param journeyNote        SNCF mission code on some lines
+ * @param journeyNote        SNCF mission code on some lines: {@code JourneyNote}, else {@code JourneyPatternName}, which
+ *                           replaces it on IDFM's new real-time platform
  * @param quayId             GTFS quay of the visit ({@code IDFM:12274} from {@code STIF:StopPoint:Q:12274:}), null when
  *                           not a quay
  */
@@ -82,7 +84,8 @@ public record StopCall(String lineId, String destination, Instant aimedDeparture
             monitoredCall.map(MonitoredCall::getArrivalPlatformName).map(ArrivalPlatformName::getValue).map(StopCall::platform).orElse(null),
             monitoredCall.map(MonitoredCall::getVehicleAtStop).orElse(null),
             first(journey.getVehicleJourneyName(), VehicleJourneyName::getValue),
-            first(journey.getJourneyNote(), JourneyNote::getValue),
+            firstNonBlank(first(journey.getJourneyNote(), JourneyNote::getValue),
+                first(journey.getJourneyPatternName(), JourneyPatternName::getValue)),
             StringUtils.trimToNull(first(monitoredCall.map(MonitoredCall::getStopPointName).orElse(null), StopPointName::getValue)),
             quayId(Optional.ofNullable(visit.getMonitoringRef()).map(MonitoringRef::getValue).orElse(null)));
     }
