@@ -117,6 +117,19 @@ public class VehicleService {
     /** A vehicle of the previous load is the same as one of this load when they are expected at a stop this close */
     private static final Duration SAME_CALL = Duration.ofSeconds(60);
 
+    /**
+     * Calls of a journey out of the order of its branch that are left out (passages of another train listed under
+     * this one, at the same stops for every train: Créteil - Préfecture and Montgallet on the Métro 8 towards Pointe du
+     * Lac in November 2026), at most this many and less than a third of its calls: more is a journey mixing vehicles
+     */
+    private static final int MAX_STRAY_CALLS = 2;
+
+    /**
+     * Least time to go past a stop without serving it: calls further apart on the branch and closer in time are not the
+     * same vehicle's (the Métro 8's Lourmel 20 s before Richelieu - Drouot, 11 stops further)
+     */
+    private static final Duration PAST_A_STOP = Duration.ofSeconds(15);
+
     private final PrimRealtimeClient primRealtimeClient;
 
     private final NetworkService networkService;
@@ -130,6 +143,12 @@ public class VehicleService {
 
     /** Vehicles of each line's last load, to keep the ones missing for a while and their ids */
     private final Map<String, Previous> previous = new ConcurrentHashMap<>();
+
+    /** Journeys of each line's last load that have been seen with several calls (see {@link #withoutTerminusSlots}) */
+    private final Map<String, Seen> withCalls = new ConcurrentHashMap<>();
+
+    private record Seen(Instant at, Set<String> ids) {
+    }
 
     /**
      * A minute, longer when the day's estimated-timetable quota goes too fast ({@link VehiclePacing}, which gives each
@@ -282,21 +301,29 @@ public class VehicleService {
         Instant now = Instant.now();
         List<Run> runs = journeys.stream().map(journey -> toRun(journey, quayStopAreas, now)).filter(run -> !run.calls().isEmpty()).toList();
 
+        // Without the odd call of another train, to tell vehicle journeys from journeys mixing vehicles
+        List<Run> inOrder = runs.stream().map(run -> withoutStrayCalls(run, detail.get(), true)).toList();
+        // Vehicle journeys, followed by their ref: on a line whose journeys are, every call out of order is another train's
+        List<Run> straight = runs.stream().map(run -> withoutStrayCalls(run, detail.get(), false)).toList();
+        List<Run> journeysOnly = withoutTerminusSlots(lineId, straight, detail.get(), now);
+
         // Made-up journeys mixing vehicles: their calls don't follow a branch in time order
-        List<Run> multiCall = runs.stream().filter(run -> run.calls().size() > 1).toList();
+        List<Run> multiCall = inOrder.stream().filter(run -> run.calls().size() > 1).toList();
         long mixed = multiCall.stream().filter(run -> {
-            Position position = locate(detail.get(), stopIds(run));
+            Position position = locate(detail.get(), stopIds(run), run);
             return position == null || position.matched() < run.calls().size() - 1;
         }).count();
         boolean perStop = !multiCall.isEmpty() && mixed > multiCall.size() * MIXED_JOURNEYS;
 
         Set<String> closed = trafficService.getClosedStops(lineId);
         List<Vehicle> vehicles = perStop
+            // Every passage, those of the stray calls too
             ? fromStops(detail.get(), runs, rides(lineId, now), closed, now)
-            : fromJourneys(detail.get(), runs, schedules(lineId, now), closed, now);
+            : fromJourneys(detail.get(), journeysOnly, schedules(lineId, now), closed, now);
         vehicles = withPrevious(lineId, vehicles, perStop, now);
         log.info("{} vehicles on line {} ({} journeys from the {} feed, {})", vehicles.size(), lineId, journeys.size(), source,
-            perStop ? "passages per stop" : "vehicle journeys");
+            perStop ? "passages per stop" : "vehicle journeys, %d stray calls and %d terminus slots left out".formatted(
+                callCount(runs) - callCount(straight), straight.size() - journeysOnly.size()));
         return vehicles;
     }
 
@@ -442,6 +469,135 @@ public class VehicleService {
         return new Run(id, name, number, destination(journey), destinationId, calls, recorded(journey, quayStopAreas));
     }
 
+    private static int callCount(List<Run> runs) {
+        return runs.stream().mapToInt(run -> run.calls().size()).sum();
+    }
+
+    /**
+     * The run without its calls out of the order of the branch where most of its calls follow each other in time
+     * order (at least two of them); calls at stops off that branch are kept
+     *
+     * @param few only when they are few (see {@link #MAX_STRAY_CALLS})
+     */
+    private static Run withoutStrayCalls(Run run, LineDetail detail, boolean few) {
+        List<TimedCall> calls = run.calls();
+        if (calls.size() < (few ? 4 : 3)) {
+            // A single stray call is already a third of them
+            return run;
+        }
+        boolean[] stray = null;
+        int kept = 0;
+        int strays = 0;
+        for (LineDirection direction : detail.directions()) {
+            for (LineBranch branch : direction.branches()) {
+                boolean[] out = new boolean[calls.size()];
+                int inOrder = inBranchOrder(calls, branch.stops(), out);
+                int outOfOrder = 0;
+                for (boolean b : out) {
+                    outOfOrder += b ? 1 : 0;
+                }
+                if (inOrder > kept || (inOrder == kept && outOfOrder < strays)) {
+                    stray = out;
+                    kept = inOrder;
+                    strays = outOfOrder;
+                }
+            }
+        }
+        if (stray == null || strays == 0 || kept < 2 || (few && (strays > MAX_STRAY_CALLS || strays * 3 >= calls.size()))) {
+            return run;
+        }
+        List<TimedCall> left = new ArrayList<>();
+        for (int i = 0; i < calls.size(); i++) {
+            if (!stray[i]) {
+                left.add(calls.get(i));
+            }
+        }
+        return new Run(run.id(), run.name(), run.number(), run.destination(), run.destinationId(), left, run.recorded());
+    }
+
+    /**
+     * The most calls (in time order) at stops following each other on the branch (a stop served twice can be either),
+     * with time to go past the stops between them (see {@link #PAST_A_STOP})
+     *
+     * @param stray set for the calls at a stop of the branch that are not among them
+     * @return how many they are
+     */
+    private static int inBranchOrder(List<TimedCall> calls, List<StopRef> stops, boolean[] stray) {
+        // Every call at every position of its stop on the branch, and the longest chain of them ending there (among
+        // equals, the one through the latest call: the stray one is then the first)
+        List<int[]> nodes = new ArrayList<>();
+        for (int i = 0; i < calls.size(); i++) {
+            for (int p = 0; p < stops.size(); p++) {
+                if (stops.get(p).id().equals(calls.get(i).stopAreaId())) {
+                    nodes.add(new int[]{i, p});
+                }
+            }
+        }
+        int[] length = new int[nodes.size()];
+        int[] before = new int[nodes.size()];
+        int best = -1;
+        for (int n = 0; n < nodes.size(); n++) {
+            length[n] = 1;
+            before[n] = -1;
+            for (int m = 0; m < n; m++) {
+                int[] from = nodes.get(m);
+                int[] to = nodes.get(n);
+                if (from[0] < to[0] && from[1] < to[1] && length[m] + 1 >= length[n]
+                    && !Duration.between(calls.get(from[0]).leaves(), calls.get(to[0]).expected())
+                    .minus(PAST_A_STOP.multipliedBy(to[1] - from[1] - 1)).isNegative()) {
+                    length[n] = length[m] + 1;
+                    before[n] = m;
+                }
+            }
+            if (best < 0 || length[n] > length[best]) {
+                best = n;
+            }
+        }
+        boolean[] chained = new boolean[calls.size()];
+        for (int n = best; n >= 0; n = before[n]) {
+            chained[nodes.get(n)[0]] = true;
+        }
+        for (int[] node : nodes) {
+            stray[node[0]] = !chained[node[0]];
+        }
+        return best < 0 ? 0 : length[best];
+    }
+
+    /**
+     * The runs without the single calls at a branch's terminus that are no vehicle: RATP's feed lists the next
+     * arrivals at the terminus as journeys of their own whose refs slide from one train to the next (the Métro 8's
+     * {@code 1.A} to {@code 4.A} at Pointe du Lac), so several of them at the same terminus are. A journey seen with
+     * several calls before (a vehicle coming to its terminus) or known by its train number (SNCF) is kept.
+     */
+    private List<Run> withoutTerminusSlots(String lineId, List<Run> runs, LineDetail detail, Instant now) {
+        Seen before = withCalls.get(lineId);
+        Set<String> known = before == null || before.at().isBefore(now.minus(Duration.ofMinutes(5))) ? Set.of() : before.ids();
+        Set<String> seen = new HashSet<>();
+        Map<String, Integer> slots = new HashMap<>();
+        Set<Run> maybeSlots = new HashSet<>();
+        for (Run run : runs) {
+            boolean several = run.id() != null && (run.calls().size() > 1 || known.contains(run.id()));
+            if (several) {
+                seen.add(run.id());
+            }
+            if (run.calls().size() == 1 && run.number() == null && run.recorded() == null && atTerminus(run, detail)) {
+                slots.merge(run.calls().getFirst().stopAreaId(), 1, Integer::sum);
+                if (!several) {
+                    maybeSlots.add(run);
+                }
+            }
+        }
+        withCalls.put(lineId, new Seen(now, seen));
+        return runs.stream().filter(run -> !maybeSlots.contains(run) || slots.get(run.calls().getFirst().stopAreaId()) < 2).toList();
+    }
+
+    /** The run's only call is at the last stop of the branch it is on */
+    private static boolean atTerminus(Run run, LineDetail detail) {
+        Position position = locate(detail, stopIds(run), run);
+        return position != null
+            && position.index() == detail.directions().get(position.direction()).branches().get(position.branch()).stops().size() - 1;
+    }
+
     /** Every status given for the call says it is cancelled */
     private static boolean cancelled(EstimatedCall call) {
         List<String> statuses = Stream.of(call.getArrivalStatus(), call.getDepartureStatus()).filter(Objects::nonNull).toList();
@@ -472,6 +628,8 @@ public class VehicleService {
         Map<String, String> names = new HashMap<>();
         detail.directions().forEach(direction -> direction.branches()
             .forEach(branch -> branch.stops().forEach(stop -> names.putIfAbsent(stop.id(), stop.name()))));
+        // Today's usual rides between stops (the service day running now comes first)
+        Map<String, Duration> rides = schedules.isEmpty() ? Map.of() : schedules.getFirst().rides();
         int recorded = 0;
         int scheduled = 0;
         for (Run run : runs) {
@@ -482,7 +640,7 @@ public class VehicleService {
             } else if (left != null) {
                 scheduled++;
             }
-            toVehicle(run, detail, left, calls(run, names), now).ifPresent(vehicles::add);
+            toVehicle(run, detail, left, rides, calls(run, names), now).ifPresent(vehicles::add);
         }
         log.info("{} journeys of line {}: {} with their calls made, {} matched with their scheduled trip", runs.size(),
             detail.line().id(), recorded, scheduled);
@@ -659,9 +817,11 @@ public class VehicleService {
     }
 
     /**
-     * @param left the stop it left, when known (null stop: its trip starts at the next stop)
+     * @param left  the stop it left, when known (null stop: its trip starts at the next stop)
+     * @param rides usual rides between stops (see {@link Schedule#rides})
      */
-    private static Optional<Vehicle> toVehicle(Run run, LineDetail detail, Left left, List<VehicleCall> nextCalls, Instant now) {
+    private static Optional<Vehicle> toVehicle(Run run, LineDetail detail, Left left, Map<String, Duration> rides,
+                                               List<VehicleCall> nextCalls, Instant now) {
         List<TimedCall> calls = run.calls();
         TimedCall next = calls.getFirst();
         TimedCall following = calls.size() > 1 ? calls.get(1) : null;
@@ -671,7 +831,7 @@ public class VehicleService {
             // Branch serving the stop left then the next stops: the one it comes from where branches merge
             List<String> stopIds = new ArrayList<>(List.of(left.stopAreaId()));
             stopIds.addAll(stopIds(run));
-            Position position = locate(detail, stopIds);
+            Position position = locate(detail, stopIds, run);
             if (position != null) {
                 LineBranch branch = detail.directions().get(position.direction()).branches().get(position.branch());
                 int to = indexOf(branch.stops(), next.stopAreaId(), position.index() + 1);
@@ -689,7 +849,7 @@ public class VehicleService {
         }
 
         // Branch serving the next stop then most of the following ones, in order (branches share their trunk)
-        Position position = locate(detail, stopIds(run));
+        Position position = locate(detail, stopIds(run), run);
         if (position == null) {
             return Optional.empty();
         }
@@ -705,10 +865,13 @@ public class VehicleService {
             }
             progress = 1;
         } else {
-            Duration segment = following == null
-                ? DEFAULT_SEGMENT
+            // The usual ride from the stop before, else the time to the following stop (the feed's may be far off: the
+            // Métro 8's 5 min from Boucicaut to Félix Faure for a train still at Balard)
+            Duration usual = rides.get(rideKey(from.id(), next.stopAreaId()));
+            Duration segment = usual != null ? clamp(usual, MIN_SEGMENT, MAX_SEGMENT)
+                : following == null ? DEFAULT_SEGMENT
                 : clamp(Duration.between(next.expected(), following.expected()), Duration.ofMinutes(1), MAX_SEGMENT);
-            if (toNext.compareTo(segment.multipliedBy(2)) > 0) {
+            if (toNext.compareTo(usual != null ? segment.multipliedBy(2).plusMinutes(1) : segment.multipliedBy(2)) > 0) {
                 // Far from the next stop: not running yet, or a gap in the data
                 return Optional.empty();
             }
@@ -1076,11 +1239,13 @@ public class VehicleService {
     }
 
     /**
-     * Branch serving the first stop of [stopIds] and, in order after it, the most of the others; null when none
-     * serves the first one or a following one (a vehicle needs a direction)
+     * Branch serving the first stop of [stopIds] and, in order after it, the most of the others, then going to the
+     * run's destination (a single call at a stop of both directions); null when none serves the first one or a
+     * following one (a vehicle needs a direction)
      */
-    private static Position locate(LineDetail detail, List<String> stopIds) {
+    private static Position locate(LineDetail detail, List<String> stopIds, Run run) {
         Position best = null;
+        boolean bestGoes = false;
         List<LineDirection> directions = detail.directions();
         for (int d = 0; d < directions.size(); d++) {
             List<LineBranch> branches = directions.get(d).branches();
@@ -1102,10 +1267,13 @@ public class VehicleService {
                             }
                         }
                     }
-                    // Same match: a vehicle coming from somewhere rather than leaving the first stop (a train whose
-                    // only call left is its terminus is arriving there)
-                    if (best == null || matched > best.matched() || (matched == best.matched() && best.index() == 0 && i > 0)) {
+                    boolean goes = destinationIndex(branches.get(b), run, i) >= 0;
+                    // Same match and destination: a vehicle coming from somewhere rather than leaving the first stop
+                    // (a train whose only call left is its terminus is arriving there)
+                    if (best == null || matched > best.matched()
+                        || (matched == best.matched() && (goes && !bestGoes || (goes == bestGoes && best.index() == 0 && i > 0)))) {
                         best = new Position(d, b, i, last, matched);
+                        bestGoes = goes;
                     }
                 }
             }

@@ -313,6 +313,115 @@ class VehicleServiceTest {
     }
 
     @Test
+    void aStrayCallOfAnotherTrainIsLeftOutOfAVehicleJourney() {
+        // As on the Métro 8 in November 2026: a call at the line's terminus between two stops in the middle, the
+        // passage there of another train
+        String ref = "RATP-SIV:VehicleJourney::20261128.76.A.C09002:LOC";
+        feed(METRO_LINE, new Journey(ref, METRO_LINE, "S5", "IDFM:15", null,
+            List.of(callAt(S1, 20), callAt(S2, 80), callAt(S5, 100), callAt(S3, 140), callAt(S4, 200))));
+
+        Vehicle vehicle = single(service.getVehicles(METRO_LINE));
+
+        // Followed by its journey, not stop by stop
+        assertThat(vehicle.id()).isEqualTo(ref);
+        assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("S1", "S2", "S3", "S4");
+    }
+
+    @Test
+    void aVehicleJourneyKeepsItsIdWhenItsTimesJump() {
+        // The next load expects it 100 s later everywhere (a signal failure): still the same train, no second one
+        String ref = "RATP-SIV:VehicleJourney::20261128.75.A.C09002:LOC";
+        feed(METRO_LINE, new Journey(ref, METRO_LINE, "S5", "IDFM:15", null,
+            List.of(callAt(S2, 60), callAt(S3, 180), callAt(S5, 190), callAt(S4, 300), callAt(S5, 420))));
+        assertThat(single(service.getVehicles(METRO_LINE)).id()).isEqualTo(ref);
+
+        feed(METRO_LINE, new Journey(ref, METRO_LINE, "S5", "IDFM:15", null,
+            List.of(callAt(S2, 160), callAt(S3, 280), callAt(S5, 290), callAt(S4, 400), callAt(S5, 520))));
+        Vehicle after = single(reload(METRO_LINE));
+
+        assertThat(after.id()).isEqualTo(ref);
+        assertThat(after.stale()).isFalse();
+        assertThat(after.toStopId()).isEqualTo(S2.id());
+    }
+
+    @Test
+    void aStrayCallTooSoonForTheStopsBetweenIsLeftOut() {
+        // In order on the branch but 10 s before a stop two stops further (the Métro 8's Lourmel 20 s before
+        // Richelieu - Drouot): not this train's
+        feed(METRO_LINE, new Journey("RATP-1", METRO_LINE, "S5", "IDFM:15", null,
+            List.of(callAt(S1, 10), callAt(S3, 20), callAt(S4, 100), callAt(S5, 180))));
+
+        Vehicle vehicle = single(service.getVehicles(METRO_LINE));
+
+        assertThat(vehicle.fromStopId()).isEqualTo(S2.id());
+        assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("S3", "S4", "S5");
+    }
+
+    @Test
+    void aSingleCallGoesTheWayOfItsDestination() {
+        // S3 is served both ways: the journey goes to S1
+        feed(METRO_LINE, new Journey("RATP-2", METRO_LINE, "S1", quayOf(S1), null, List.of(callAt(S3, 60))));
+
+        Vehicle vehicle = single(service.getVehicles(METRO_LINE));
+
+        assertThat(vehicle.direction()).isEqualTo(1);
+        assertThat(vehicle.fromStopId()).isEqualTo(S4.id());
+    }
+
+    @Test
+    void onALineOfVehicleJourneysEveryStrayCallIsLeftOut() {
+        // Four journeys follow the line, one has three calls of other trains: still a train, without them
+        List<Journey> journeys = new ArrayList<>();
+        for (int k = 0; k < 4; k++) {
+            journeys.add(new Journey("RATP-A" + k, METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S4, 30 + 300 * k), callAt(S5, 90 + 300 * k))));
+        }
+        journeys.add(new Journey("RATP-R", METRO_LINE, "S1", quayOf(S1), null, List.of(callAt(S4, 60), callAt(S2, 70), callAt(S3, 120),
+            callAt(S1, 130), callAt(S2, 180), callAt(S3, 200), callAt(S1, 240))));
+        feed(METRO_LINE, journeys.toArray(Journey[]::new));
+
+        List<Vehicle> vehicles = service.getVehicles(METRO_LINE);
+
+        assertThat(vehicles).filteredOn(vehicle -> vehicle.id().equals("RATP-R")).singleElement().satisfies(vehicle -> {
+            assertThat(vehicle.direction()).isEqualTo(1);
+            assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("S4", "S3", "S2", "S1");
+        });
+    }
+
+    @Test
+    void aVehicleJourneyFarFromItsNextStopForItsUsualRideIsNotRunningYet() {
+        // A minute from S1 to S2: five minutes from S2, it is still at S1 (the feed's ride to S3 says nothing)
+        metroRides(60);
+        feed(METRO_LINE, new Journey("RATP-1", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S2, 300), callAt(S3, 600))));
+
+        assertThat(service.getVehicles(METRO_LINE)).isEmpty();
+    }
+
+    @Test
+    void aSingleCallAtTheTerminusIsNoVehicle() {
+        // The next arrivals at S5 as journeys of their own (the Métro 8's 1.A to 4.A at Pointe du Lac)
+        feed(METRO_LINE, new Journey("RATP-1", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S3, 30), callAt(S4, 90), callAt(S5, 150))),
+            new Journey("RATP-SLOT-1", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S5, 100))),
+            new Journey("RATP-SLOT-2", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S5, 230))));
+
+        assertThat(single(service.getVehicles(METRO_LINE)).id()).isEqualTo("RATP-1");
+    }
+
+    @Test
+    void aJourneyLeftWithItsTerminusIsStillAVehicle() {
+        feed(METRO_LINE, new Journey("RATP-1", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S4, 30), callAt(S5, 150))));
+        assertThat(single(service.getVehicles(METRO_LINE)).id()).isEqualTo("RATP-1");
+
+        // Next to the next arrival at S5 as a journey of its own
+        feed(METRO_LINE, new Journey("RATP-1", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S5, 90))),
+            new Journey("RATP-SLOT-2", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S5, 200))));
+        Vehicle after = single(reload(METRO_LINE));
+
+        assertThat(after.id()).isEqualTo("RATP-1");
+        assertThat(after.stale()).isFalse();
+        assertThat(after.toStopId()).isEqualTo(S5.id());
+    }
+
+    @Test
     void aVehicleFollowedStopByStopKeepsItsId() {
         when(trafficService.getClosedStops(METRO_LINE)).thenReturn(Set.of(S3.id(), S4.id()));
         feed(METRO_LINE, new Journey("made-up-A", METRO_LINE, "S5", "IDFM:15", null, List.of(call(S2, 1), call(S1, 4), call(S5, 4))));
@@ -333,7 +442,7 @@ class VehicleServiceTest {
         // A train at S1, S2 and S3; the next passage at S4 comes before its passage at S3: the train ahead, missed
         // by S3 (seen on the Métro 3: Havre-Caumartin 19:30, Opéra 19:32, Quatre-Septembre 19:33, Sentier 19:32)
         metroRides(70);
-        feed(METRO_LINE, metro(callAt(S1, 30), callAt(S2, 120), callAt(S4, 160), callAt(S3, 180), callAt(S4, 250)));
+        feed(METRO_LINE, metro(callAt(S1, 30), callAt(S2, 120), callAt(S4, 160), callAt(S3, 180), callAt(S4, 250)), mixedLater());
 
         List<Vehicle> vehicles = service.getVehicles(METRO_LINE);
 
@@ -356,7 +465,7 @@ class VehicleServiceTest {
         // A train reaches S2 in 20 s, S3 misses it; the train behind waits at S1, skipped by S2 (seen on the Métro 3:
         // Porte de Champerret 19:29, then Pereire 19:34, 5 min for a single stop)
         metroRides(70);
-        feed(METRO_LINE, metro(callAt(S2, 20), callAt(S1, 150), callAt(S3, 290), callAt(S4, 360)));
+        feed(METRO_LINE, metro(callAt(S2, 20), callAt(S1, 150), callAt(S3, 290), callAt(S4, 360)), mixedLater());
 
         List<Vehicle> vehicles = service.getVehicles(METRO_LINE);
 
@@ -457,6 +566,14 @@ class VehicleServiceTest {
             assertThat(calls.get(k).expectedAt()).as("%s after %s", calls.get(k).stopName(), calls.get(k - 1).stopName())
                 .isAfter(calls.get(k - 1).expectedAt());
         }
+    }
+
+    /**
+     * Another made-up journey mixing vehicles, an hour ahead (no vehicle there): with a single one out of order, a
+     * journey would be taken as a vehicle journey with a stray call
+     */
+    private Journey mixedLater() {
+        return new Journey("made-up-later", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S3, 3600), callAt(S1, 3660), callAt(S5, 3720)));
     }
 
     /** The metro line's schedule: [seconds] from stop to stop, both ways */
