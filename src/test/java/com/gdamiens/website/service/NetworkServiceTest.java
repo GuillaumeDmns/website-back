@@ -71,13 +71,13 @@ class NetworkServiceTest {
 
     @Test
     void addsStopsOnlyServedByAVariant() {
-        TripPatternRow main = pattern(0, 10, "A", "B", "D");
-        TripPatternRow detour = pattern(0, 2, "A", "C", "D");
+        TripPatternRow main = pattern(0, 10, "A", "B", "D", "E");
+        TripPatternRow stopping = pattern(0, 2, "A", "B", "C", "D");
 
-        List<TripPatternRow> branches = NetworkService.mergeIncludedPatterns(List.of(main, detour));
+        List<TripPatternRow> branches = NetworkService.mergeIncludedPatterns(List.of(main, stopping));
 
         assertThat(branches).hasSize(1);
-        assertThat(branches.getFirst().stopAreaIds()).containsExactly("A", "B", "C", "D");
+        assertThat(branches.getFirst().stopAreaIds()).containsExactly("A", "B", "C", "D", "E");
     }
 
     @Test
@@ -88,6 +88,44 @@ class NetworkServiceTest {
         List<TripPatternRow> branches = NetworkService.mergeIncludedPatterns(List.of(toFontenay, toJoinville));
 
         assertThat(branches).extracting(branch -> branch.stopAreaIds().getLast()).containsExactly("J", "F");
+    }
+
+    @Test
+    void keepsTwoRoutesBetweenTheSameStopsApart() {
+        // Line J towards Saint-Lazare: from Mantes via Conflans or via Poissy, sharing only both ends
+        TripPatternRow viaConflans = pattern(0, 300, "Mantes-la-Jolie", "Mantes Station", "Limay", "Conflans", "Argenteuil", "Saint-Lazare");
+        TripPatternRow viaPoissy = pattern(0, 209, "Mantes-la-Jolie", "Mantes Station", "Épône", "Poissy", "Houilles", "Saint-Lazare");
+
+        List<TripPatternRow> branches = NetworkService.mergeIncludedPatterns(List.of(viaPoissy, viaConflans));
+
+        assertThat(branches).extracting(TripPatternRow::stopAreaIds).containsExactly(viaConflans.stopAreaIds(), viaPoissy.stopAreaIds());
+        assertThat(branches).extracting(TripPatternRow::tripCount).containsExactly(300, 209);
+    }
+
+    @Test
+    void keepsTrainsSkippingDifferentStopsApart() {
+        // RER C: Choisy-le-Roi, Les Ardoines, Vitry, Ivry, Bibliothèque François Mitterrand. Without a train stopping
+        // at all of them, the order of Les Ardoines against Vitry and Ivry is unknown.
+        TripPatternRow viaVitry = pattern(0, 20, "Choisy", "Vitry", "Ivry", "BFM", "Austerlitz");
+        TripPatternRow viaArdoines = pattern(0, 12, "Choisy", "Ardoines", "BFM");
+
+        List<TripPatternRow> branches = NetworkService.mergeIncludedPatterns(List.of(viaArdoines, viaVitry));
+
+        assertThat(branches).extracting(TripPatternRow::stopAreaIds).containsExactly(viaVitry.stopAreaIds(), viaArdoines.stopAreaIds());
+    }
+
+    @Test
+    void mergesTrainsSkippingDifferentStopsOnceAStoppingOneOrdersThem() {
+        TripPatternRow viaVitry = pattern(0, 20, "Choisy", "Vitry", "Ivry", "BFM", "Austerlitz");
+        TripPatternRow viaArdoines = pattern(0, 12, "Choisy", "Ardoines", "BFM", "Austerlitz");
+        // Shorter, so tried after the express services: they only merge on the next pass
+        TripPatternRow stopping = pattern(0, 3, "Choisy", "Ardoines", "Vitry", "Ivry");
+
+        List<TripPatternRow> branches = NetworkService.mergeIncludedPatterns(List.of(viaArdoines, stopping, viaVitry));
+
+        assertThat(branches).hasSize(1);
+        assertThat(branches.getFirst().stopAreaIds()).containsExactly("Choisy", "Ardoines", "Vitry", "Ivry", "BFM", "Austerlitz");
+        assertThat(branches.getFirst().tripCount()).isEqualTo(35);
     }
 
     @Test
