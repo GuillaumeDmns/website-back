@@ -256,10 +256,22 @@ public class NetworkService {
     /**
      * Merges stop patterns that only differ by skipped stops (express services, short turns) and keeps the others as
      * branches, most frequent first. A pattern is merged into a kept one when the stops they share are in the same
-     * order and each stop missing from the kept one lies between two shared stops: the kept pattern then gets the
-     * missing stops and the trips. A pattern starting or ending on stops the kept one does not have is another branch.
+     * order and each stop missing from the kept one lies between two shared stops where the kept one has no stop of
+     * its own: the kept pattern then gets the missing stops and the trips. A pattern starting or ending on stops the
+     * kept one does not have, or taking another way between two shared stops, is another branch. Merging again until
+     * nothing changes joins the patterns that a third one made compatible (two express services skipping different
+     * stops, once the stopping service gave the branch all of them).
      */
     static List<TripPatternRow> mergeIncludedPatterns(List<TripPatternRow> patterns) {
+        List<TripPatternRow> branches = mergeOnce(patterns);
+        for (int count = patterns.size(); branches.size() < count; ) {
+            count = branches.size();
+            branches = mergeOnce(branches);
+        }
+        return branches;
+    }
+
+    private static List<TripPatternRow> mergeOnce(List<TripPatternRow> patterns) {
         List<TripPatternRow> sorted = patterns.stream()
             .sorted(Comparator.comparingInt((TripPatternRow p) -> p.stopAreaIds().size()).reversed()
                 .thenComparing(Comparator.comparingInt(TripPatternRow::tripCount).reversed()))
@@ -315,7 +327,9 @@ public class NetworkService {
             return null;
         }
 
-        // Insert the skipped stops of each gap after the branch's own stops of that gap
+        // Insert the stops of each gap that only the pattern serves. When both serve stops of their own between the
+        // same two shared stops, they take two routes (the J via Conflans and via Poissy) or skip different stops
+        // (RER C trains via Les Ardoines or via Vitry and Ivry): their order can't be told, so no merge.
         List<String> merged = new ArrayList<>(branch.subList(0, branchIndex.get(pattern.getFirst()) + 1));
         for (int a = 1; a < anchors.size(); a++) {
             int from = anchors.get(a - 1);
@@ -323,8 +337,13 @@ public class NetworkService {
             int branchFrom = branchIndex.get(pattern.get(from));
             int branchTo = branchIndex.get(pattern.get(to));
 
-            merged.addAll(branch.subList(branchFrom + 1, branchTo));
-            merged.addAll(pattern.subList(from + 1, to));
+            List<String> branchOwn = branch.subList(branchFrom + 1, branchTo);
+            List<String> patternOwn = pattern.subList(from + 1, to);
+            if (!branchOwn.isEmpty() && !patternOwn.isEmpty()) {
+                return null;
+            }
+            merged.addAll(branchOwn);
+            merged.addAll(patternOwn);
             merged.add(branch.get(branchTo));
         }
         merged.addAll(branch.subList(branchIndex.get(pattern.getLast()) + 1, branch.size()));
