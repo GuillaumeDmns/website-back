@@ -3,6 +3,7 @@ package com.gdamiens.website.it;
 import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.FakeServer.Response;
 import com.gdamiens.website.support.IntegrationTest;
+import com.gdamiens.website.support.MiniGtfs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -86,6 +87,18 @@ class NetworkIT extends IntegrationTest {
             assertThat(connection.path("id").asString()).isEqualTo("IDFM:70007");
             assertThat(connection.path("minTransferSeconds").asInt()).isEqualTo(240);
         });
+    }
+
+    @Test
+    void namesTheStopsOfALineAfterTheirQuays() {
+        JsonNode branch = user.get("/api/v2/lines/" + MiniGtfs.BUS_341).json().path("directions").path(0).path("branches").path(0);
+
+        // Two quays of a stop area in a row: each its own name, the stop area's id for both
+        assertThat(branch.path("stops").values().stream().map(stop -> stop.path("name").asString())).containsExactly(
+            "Péreire Levallois", "Péreire Levallois", "Charles de Gaulle - Étoile - Wagram", "Charles de Gaulle - Étoile - Carnot");
+        assertThat(branch.path("stops").path(3).path("id").asString()).isEqualTo(MiniGtfs.ETOILE);
+        // The destination stays the stop area's name
+        assertThat(branch.path("headsign").asString()).isEqualTo("Charles de Gaulle - Étoile");
     }
 
     @Test

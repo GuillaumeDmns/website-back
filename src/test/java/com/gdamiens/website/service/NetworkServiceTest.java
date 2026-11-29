@@ -2,6 +2,7 @@ package com.gdamiens.website.service;
 
 import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.model.TransportMode;
+import com.gdamiens.website.repository.NetworkRepository.PatternStop;
 import com.gdamiens.website.repository.NetworkRepository.RouteRow;
 import com.gdamiens.website.repository.NetworkRepository.TripPatternRow;
 import org.junit.jupiter.api.Test;
@@ -129,6 +130,26 @@ class NetworkServiceTest {
     }
 
     @Test
+    void keepsTheQuayNamesOfTheStopsWhenMerging() {
+        // The 277 stops at two quays of Nanterre Université in a row; a short turn skips the first one
+        TripPatternRow all = new TripPatternRow(0, List.of(
+            new PatternStop("Anatole", "Nanterre - Anatole France"),
+            new PatternStop("Universite", "Nanterre - Université RER"),
+            new PatternStop("Universite", "Nanterre - Université RER - Gascogne"),
+            new PatternStop("Hanriot", "François Hanriot")), 30, "shape", "Hanriot");
+        TripPatternRow express = new TripPatternRow(0, List.of(
+            new PatternStop("Anatole", "Nanterre - Anatole France"),
+            new PatternStop("Hanriot", "François Hanriot")), 5, "shape", "Hanriot");
+
+        List<TripPatternRow> branches = NetworkService.mergeIncludedPatterns(List.of(express, all));
+
+        assertThat(branches).hasSize(1);
+        assertThat(branches.getFirst().stops()).extracting(PatternStop::name).containsExactly(
+            "Nanterre - Anatole France", "Nanterre - Université RER", "Nanterre - Université RER - Gascogne", "François Hanriot");
+        assertThat(branches.getFirst().tripCount()).isEqualTo(35);
+    }
+
+    @Test
     void keepsAPatternInAnotherOrderApart() {
         TripPatternRow forth = pattern(0, 4, "A", "B", "C");
         TripPatternRow back = pattern(0, 4, "C", "B", "A");
@@ -157,7 +178,8 @@ class NetworkServiceTest {
     }
 
     private static TripPatternRow pattern(int direction, int trips, String... stops) {
-        return new TripPatternRow(direction, List.of(stops), trips, "shape-" + String.join("", stops), stops[stops.length - 1]);
+        return new TripPatternRow(direction, Stream.of(stops).map(stop -> new PatternStop(stop, stop)).toList(), trips,
+            "shape-" + String.join("", stops), stops[stops.length - 1]);
     }
 
     private static LineSummary line(String name, TransportMode mode) {

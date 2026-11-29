@@ -340,7 +340,9 @@ public class RideService {
                     int from = ids.indexOf(key.fromId());
                     int to = ids.lastIndexOf(key.toId());
                     if (from >= 0 && to > from) {
+                        // Stops named after their quays, the terminus after its stop area too
                         branch.stops().subList(to, ids.size()).forEach(stop -> names.add(stop.name()));
+                        names.add(branch.headsign());
                     }
                 }
             }

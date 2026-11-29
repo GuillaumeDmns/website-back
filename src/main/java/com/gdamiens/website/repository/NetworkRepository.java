@@ -35,7 +35,18 @@ public class NetworkRepository {
 
     public record EntranceRow(String id, String code, String name, double lat, double lon, Short wheelchairBoarding) {}
 
-    public record TripPatternRow(int directionId, List<String> stopAreaIds, int tripCount, String shapeId, String headsign) {}
+    /**
+     * A stop of a trip pattern: its stop area and the name of the quay served there (two quays of a stop area in a row
+     * have their own names: the 277's "Nanterre - Université RER" and "Nanterre - Université RER - Gascogne")
+     */
+    public record PatternStop(String stopAreaId, String name) {}
+
+    public record TripPatternRow(int directionId, List<PatternStop> stops, int tripCount, String shapeId, String headsign) {
+
+        public List<String> stopAreaIds() {
+            return stops.stream().map(PatternStop::stopAreaId).toList();
+        }
+    }
 
     public record ScheduledDepartureRow(String routeId, String headsign, LocalDate serviceDate, int departureSeconds) {}
 
@@ -259,25 +270,35 @@ public class NetworkRepository {
     }
 
     /**
-     * Distinct stop-area sequences followed by the route's trips, with how many trips follow each one.
+     * Distinct stop sequences followed by the route's trips (stop areas and the names of their quays), with how many
+     * trips follow each one.
      */
     public List<TripPatternRow> findTripPatterns(String routeId) {
         return jdbc.query("""
                 WITH seq AS (
                   SELECT t.trip_id, t.direction_id, t.shape_id, t.trip_headsign,
-                         array_agg(q.parent_station ORDER BY st.stop_sequence) AS stops
+                         array_agg(q.parent_station ORDER BY st.stop_sequence) AS stops,
+                         array_agg(q.stop_name ORDER BY st.stop_sequence) AS names
                   FROM gtfs.trips t
                   JOIN gtfs.stop_times st ON st.trip_id = t.trip_id
                   JOIN gtfs.stops q ON q.stop_id = st.stop_id
                   WHERE t.route_id = :routeId
                   GROUP BY t.trip_id, t.direction_id, t.shape_id, t.trip_headsign
                 )
-                SELECT coalesce(direction_id, 0), stops, count(*)::int,
+                SELECT coalesce(direction_id, 0), stops, names, count(*)::int,
                        mode() WITHIN GROUP (ORDER BY shape_id), mode() WITHIN GROUP (ORDER BY trip_headsign)
                 FROM seq
-                GROUP BY coalesce(direction_id, 0), stops""",
+                GROUP BY coalesce(direction_id, 0), stops, names""",
             Map.of("routeId", routeId),
-            (rs, i) -> new TripPatternRow(rs.getInt(1), toList(rs.getArray(2)), rs.getInt(3), rs.getString(4), rs.getString(5)));
+            (rs, i) -> {
+                List<String> stopAreaIds = toList(rs.getArray(2));
+                List<String> names = toList(rs.getArray(3));
+                List<PatternStop> stops = new ArrayList<>(stopAreaIds.size());
+                for (int k = 0; k < stopAreaIds.size(); k++) {
+                    stops.add(new PatternStop(stopAreaIds.get(k), names.get(k)));
+                }
+                return new TripPatternRow(rs.getInt(1), stops, rs.getInt(4), rs.getString(5), rs.getString(6));
+            });
     }
 
     public Map<String, StopAreaRow> findStopAreas(Collection<String> ids) {
