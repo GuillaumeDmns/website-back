@@ -13,6 +13,7 @@ import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.model.IDFMRoute;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
+import com.gdamiens.website.repository.NetworkRepository.PatternStop;
 import com.gdamiens.website.repository.NetworkRepository.QuayRow;
 import com.gdamiens.website.repository.NetworkRepository.RouteRow;
 import com.gdamiens.website.repository.NetworkRepository.StopAreaRow;
@@ -210,13 +211,22 @@ public class NetworkService {
     }
 
     private LineBranch toBranch(TripPatternRow pattern, Map<String, StopAreaRow> stops, Map<String, String> shapes) {
-        List<StopRef> stopRefs = pattern.stopAreaIds().stream()
-            .map(stops::get)
-            .filter(Objects::nonNull)
-            .map(stop -> new StopRef(stop.id(), stop.name(), stop.lat(), stop.lon()))
+        // Each stop named after its quay, as on the line's maps: two quays of a stop area in a row are two stops
+        List<StopRef> stopRefs = pattern.stops().stream()
+            .filter(stop -> stops.containsKey(stop.stopAreaId()))
+            .map(stop -> {
+                StopAreaRow area = stops.get(stop.stopAreaId());
+                return new StopRef(area.id(), stop.name() == null ? area.name() : stop.name(), area.lat(), area.lon());
+            })
             .toList();
 
-        String headsign = stopRefs.isEmpty() ? pattern.headsign() : stopRefs.getLast().name();
+        // The destination stays the stop area's name, as the vehicles and timetables give it
+        String headsign = pattern.stopAreaIds().reversed().stream()
+            .map(stops::get)
+            .filter(Objects::nonNull)
+            .findFirst()
+            .map(StopAreaRow::name)
+            .orElse(pattern.headsign());
         List<double[]> shape = Optional.ofNullable(pattern.shapeId()).map(shapes::get).map(GeoJson::lineStringCoordinates).orElse(List.of());
 
         return new LineBranch(headsign, pattern.tripCount(), stopRefs, shape);
@@ -249,7 +259,7 @@ public class NetworkService {
                 return pattern;
             }
             int direction = positions.getFirst() < positions.getLast() ? 0 : 1;
-            return new TripPatternRow(direction, pattern.stopAreaIds(), pattern.tripCount(), pattern.shapeId(), pattern.headsign());
+            return new TripPatternRow(direction, pattern.stops(), pattern.tripCount(), pattern.shapeId(), pattern.headsign());
         }).toList();
     }
 
@@ -283,7 +293,7 @@ public class NetworkService {
             boolean merged = false;
             for (int i = 0; i < kept.size() && !merged; i++) {
                 TripPatternRow branch = kept.get(i);
-                List<String> stops = mergeStops(branch.stopAreaIds(), pattern.stopAreaIds());
+                List<PatternStop> stops = mergeStops(branch.stops(), pattern.stops());
                 if (stops != null) {
                     kept.set(i, new TripPatternRow(branch.directionId(), stops, branch.tripCount() + pattern.tripCount(),
                         branch.shapeId(), branch.headsign()));
@@ -304,17 +314,18 @@ public class NetworkService {
      * @return the stops of {@code branch} with the stops of {@code pattern} it skips inserted, or null if
      * {@code pattern} is not a variant of {@code branch} (stops in another order, or starting/ending elsewhere)
      */
-    private static List<String> mergeStops(List<String> branch, List<String> pattern) {
+    private static List<PatternStop> mergeStops(List<PatternStop> branch, List<PatternStop> pattern) {
+        // Compared by stop area: a pattern stopping at another quay of a stop area is still the same route
         Map<String, Integer> branchIndex = new HashMap<>();
         for (int i = 0; i < branch.size(); i++) {
-            branchIndex.putIfAbsent(branch.get(i), i);
+            branchIndex.putIfAbsent(branch.get(i).stopAreaId(), i);
         }
 
         // Shared stops must keep the same order, the pattern must start and end on shared stops
         List<Integer> anchors = new ArrayList<>();
         int previous = -1;
         for (int j = 0; j < pattern.size(); j++) {
-            Integer i = branchIndex.get(pattern.get(j));
+            Integer i = branchIndex.get(pattern.get(j).stopAreaId());
             if (i != null) {
                 if (i <= previous) {
                     return null;
@@ -330,15 +341,15 @@ public class NetworkService {
         // Insert the stops of each gap that only the pattern serves. When both serve stops of their own between the
         // same two shared stops, they take two routes (the J via Conflans and via Poissy) or skip different stops
         // (RER C trains via Les Ardoines or via Vitry and Ivry): their order can't be told, so no merge.
-        List<String> merged = new ArrayList<>(branch.subList(0, branchIndex.get(pattern.getFirst()) + 1));
+        List<PatternStop> merged = new ArrayList<>(branch.subList(0, branchIndex.get(pattern.getFirst().stopAreaId()) + 1));
         for (int a = 1; a < anchors.size(); a++) {
             int from = anchors.get(a - 1);
             int to = anchors.get(a);
-            int branchFrom = branchIndex.get(pattern.get(from));
-            int branchTo = branchIndex.get(pattern.get(to));
+            int branchFrom = branchIndex.get(pattern.get(from).stopAreaId());
+            int branchTo = branchIndex.get(pattern.get(to).stopAreaId());
 
-            List<String> branchOwn = branch.subList(branchFrom + 1, branchTo);
-            List<String> patternOwn = pattern.subList(from + 1, to);
+            List<PatternStop> branchOwn = branch.subList(branchFrom + 1, branchTo);
+            List<PatternStop> patternOwn = pattern.subList(from + 1, to);
             if (!branchOwn.isEmpty() && !patternOwn.isEmpty()) {
                 return null;
             }
@@ -346,7 +357,7 @@ public class NetworkService {
             merged.addAll(patternOwn);
             merged.add(branch.get(branchTo));
         }
-        merged.addAll(branch.subList(branchIndex.get(pattern.getLast()) + 1, branch.size()));
+        merged.addAll(branch.subList(branchIndex.get(pattern.getLast().stopAreaId()) + 1, branch.size()));
         return merged;
     }
 
