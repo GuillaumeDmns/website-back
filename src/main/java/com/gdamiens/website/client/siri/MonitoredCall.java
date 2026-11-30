@@ -63,6 +63,12 @@ public class MonitoredCall {
     private List<CallNote> callNote = null;
     @JsonProperty("ExpectedHeadwayInterval")
     private String expectedHeadwayInterval;
+    @JsonProperty("DeparturePlatformName")
+    private DeparturePlatformName departurePlatformName;
+    @JsonProperty("ArrivalBoardingActivity")
+    private String arrivalBoardingActivity;
+    @JsonProperty("DepartureBoardingActivity")
+    private String departureBoardingActivity;
     @JsonIgnore
     private Map<String, Object> additionalProperties = new HashMap<String, Object>();
 
@@ -214,6 +220,36 @@ public class MonitoredCall {
     @JsonProperty("ExpectedHeadwayInterval")
     public void setExpectedHeadwayInterval(String expectedHeadwayInterval) {
         this.expectedHeadwayInterval = expectedHeadwayInterval;
+    }
+
+    @JsonProperty("DeparturePlatformName")
+    public DeparturePlatformName getDeparturePlatformName() {
+        return departurePlatformName;
+    }
+
+    @JsonProperty("DeparturePlatformName")
+    public void setDeparturePlatformName(DeparturePlatformName departurePlatformName) {
+        this.departurePlatformName = departurePlatformName;
+    }
+
+    @JsonProperty("ArrivalBoardingActivity")
+    public String getArrivalBoardingActivity() {
+        return arrivalBoardingActivity;
+    }
+
+    @JsonProperty("ArrivalBoardingActivity")
+    public void setArrivalBoardingActivity(String arrivalBoardingActivity) {
+        this.arrivalBoardingActivity = arrivalBoardingActivity;
+    }
+
+    @JsonProperty("DepartureBoardingActivity")
+    public String getDepartureBoardingActivity() {
+        return departureBoardingActivity;
+    }
+
+    @JsonProperty("DepartureBoardingActivity")
+    public void setDepartureBoardingActivity(String departureBoardingActivity) {
+        this.departureBoardingActivity = departureBoardingActivity;
     }
 
     @JsonAnyGetter

@@ -186,7 +186,7 @@ public class RideService {
             // (a minute after the last one listed: the same vehicle a few seconds off in the schedule)
             if (!known && ride.departure().isAfter(until.plus(SAME_SCHEDULE))) {
                 String mission = DepartureService.isMission(ride.headsign()) ? ride.headsign() : null;
-                Departure departure = new Departure(ride.departure(), ride.departure(), false, null, null, null, mission, ride.number(), null);
+                Departure departure = Departure.scheduled(ride.departure(), mission, ride.number());
                 rides.add(new Ride(departure, Optional.ofNullable(ride.terminus()).orElse(ride.headsign()), ride.arrival(), "scheduled",
                     ride.shiftedStops(Duration.ZERO)));
             }
@@ -312,7 +312,8 @@ public class RideService {
         String mission = Stream.of(departure.mission(), same == null ? null : same.headsign())
             .filter(DepartureService::isMission).findFirst().orElse(null);
         Departure shown = Objects.equals(mission, departure.mission()) ? departure : new Departure(departure.time(), departure.aimedTime(),
-            departure.realtime(), departure.status(), departure.platform(), departure.atStop(), mission, number, departure.quayId());
+            departure.realtime(), departure.status(), departure.platform(), departure.atStop(), mission, number, departure.quayId(),
+            departure.trainLength(), departure.note());
         // Its stops from its scheduled trip: a direct train skips some
         Duration delay = Duration.between(aimed, departure.time());
         List<JourneyStop> stops = same == null ? null : same.shiftedStops(delay);

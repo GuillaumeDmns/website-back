@@ -1,9 +1,14 @@
 package com.gdamiens.website.client;
 
 import com.gdamiens.website.client.siri.ArrivalPlatformName;
+import com.gdamiens.website.client.siri.ArrivalStopAssignment;
+import com.gdamiens.website.client.siri.CallNote;
+import com.gdamiens.website.client.siri.DeparturePlatformName;
+import com.gdamiens.website.client.siri.DepartureStopAssignment;
 import com.gdamiens.website.client.siri.DestinationDisplay;
 import com.gdamiens.website.client.siri.DestinationName;
 import com.gdamiens.website.client.siri.DirectionName;
+import com.gdamiens.website.client.siri.ExpectedQuayRef;
 import com.gdamiens.website.client.siri.JourneyNote;
 import com.gdamiens.website.client.siri.JourneyPatternName;
 import com.gdamiens.website.client.siri.LineRef;
@@ -29,17 +34,25 @@ import java.util.stream.Stream;
  *
  * @param lineId             IDFM line id ({@code C01371}), from {@code STIF:Line::C01371:}
  * @param destination        destination name, else its display, else the direction
- * @param platform           null when unknown
+ * @param departureStatus    normalized ({@link SiriValues#status}), the arrival's when it says nothing (see
+ *                           {@link SiriValues#departureStatus})
+ * @param arrivalStatus      normalized
+ * @param platform           departure platform, else arrival platform; null when unknown
  * @param vehicleJourneyName SNCF train number or mission code
  * @param journeyNote        SNCF mission code on some lines: {@code JourneyNote}, else {@code JourneyPatternName}, which
  *                           replaces it on IDFM's new real-time platform
- * @param quayId             GTFS quay of the visit ({@code IDFM:12274} from {@code STIF:StopPoint:Q:12274:}), null when
- *                           not a quay
+ * @param quayId             GTFS quay of the visit ({@code IDFM:12274} from {@code STIF:StopPoint:Q:12274:}): its
+ *                           departure's {@code ExpectedQuayRef}, else its arrival's, else its {@code MonitoringRef} (a quay
+ *                           on IDFM's former platform, the stop area asked for on the new one); null when none is a quay
+ * @param boarding           false when no one may board ({@code DepartureBoardingActivity} {@code noBoarding}: a train
+ *                           ending its trip here), true when they may, null when not said
+ * @param trainLength        {@code short} or {@code long} train ({@code VehicleFeatureRef}), null when not said
+ * @param note               note about this stop ({@code CallNote}), null without
  */
 public record StopCall(String lineId, String destination, Instant aimedDeparture, Instant expectedDeparture,
                        Instant aimedArrival, Instant expectedArrival, String departureStatus, String arrivalStatus,
                        String platform, Boolean vehicleAtStop, String vehicleJourneyName, String journeyNote, String stopName,
-                       String quayId) {
+                       String quayId, Boolean boarding, String trainLength, String note) {
 
     /** Expected departure, else arrival, else the aimed ones; null without any time */
     public Instant departureTime() {
@@ -79,33 +92,58 @@ public record StopCall(String lineId, String destination, Instant aimedDeparture
             monitoredCall.map(MonitoredCall::getExpectedDepartureTime).map(StopCall::parse).orElse(null),
             monitoredCall.map(MonitoredCall::getAimedArrivalTime).map(StopCall::parse).orElse(null),
             monitoredCall.map(MonitoredCall::getExpectedArrivalTime).map(StopCall::parse).orElse(null),
-            monitoredCall.map(MonitoredCall::getDepartureStatus).orElse(null),
-            monitoredCall.map(MonitoredCall::getArrivalStatus).orElse(null),
-            monitoredCall.map(MonitoredCall::getArrivalPlatformName).map(ArrivalPlatformName::getValue).map(StopCall::platform).orElse(null),
+            SiriValues.departureStatus(monitoredCall.map(MonitoredCall::getDepartureStatus).orElse(null),
+                monitoredCall.map(MonitoredCall::getArrivalStatus).orElse(null)),
+            SiriValues.status(monitoredCall.map(MonitoredCall::getArrivalStatus).orElse(null)),
+            SiriValues.platform(
+                monitoredCall.map(MonitoredCall::getDeparturePlatformName).map(DeparturePlatformName::getValue).orElse(null),
+                monitoredCall.map(MonitoredCall::getArrivalPlatformName).map(ArrivalPlatformName::getValue).orElse(null)),
             monitoredCall.map(MonitoredCall::getVehicleAtStop).orElse(null),
             first(journey.getVehicleJourneyName(), VehicleJourneyName::getValue),
             firstNonBlank(first(journey.getJourneyNote(), JourneyNote::getValue),
                 first(journey.getJourneyPatternName(), JourneyPatternName::getValue)),
             StringUtils.trimToNull(first(monitoredCall.map(MonitoredCall::getStopPointName).orElse(null), StopPointName::getValue)),
-            quayId(Optional.ofNullable(visit.getMonitoringRef()).map(MonitoringRef::getValue).orElse(null)));
+            quayId(call, visit),
+            boarding(monitoredCall.map(MonitoredCall::getDepartureBoardingActivity).orElse(null)),
+            SiriValues.trainLength(journey.getVehicleFeatureRef()),
+            note(monitoredCall.map(MonitoredCall::getCallNote).orElse(null)));
     }
 
-    /** {@code STIF:StopPoint:Q:12274:} → {@code IDFM:12274}, null for anything else */
-    static String quayId(String monitoringRef) {
-        String[] parts = StringUtils.defaultString(monitoringRef).split(":");
-        return parts.length > 3 && parts[1].equals("StopPoint") && parts[2].equals("Q") && StringUtils.isNotBlank(parts[3])
-            ? "IDFM:" + parts[3] : null;
+    /** The quay the vehicle leaves from, else arrives at, else the one monitored */
+    private static String quayId(MonitoredCall call, MonitoredStopVisit visit) {
+        Optional<MonitoredCall> monitoredCall = Optional.ofNullable(call);
+        return Stream.of(
+                monitoredCall.map(MonitoredCall::getDepartureStopAssignment).map(DepartureStopAssignment::getExpectedQuayRef)
+                    .map(ExpectedQuayRef::getValue).orElse(null),
+                monitoredCall.map(MonitoredCall::getArrivalStopAssignment).map(ArrivalStopAssignment::getExpectedQuayRef)
+                    .map(ExpectedQuayRef::getValue).orElse(null),
+                Optional.ofNullable(visit.getMonitoringRef()).map(MonitoringRef::getValue).orElse(null))
+            .map(SiriValues::quayId)
+            .filter(Objects::nonNull)
+            .findFirst().orElse(null);
     }
+
+    /** {@code noBoarding} → false, {@code boarding} → true, else null */
+    static Boolean boarding(String activity) {
+        String value = StringUtils.trimToEmpty(activity);
+        if (value.equalsIgnoreCase("noBoarding")) {
+            return false;
+        }
+        return value.equalsIgnoreCase("boarding") ? true : null;
+    }
+
+    private static String note(List<CallNote> notes) {
+        if (notes == null) {
+            return null;
+        }
+        return StringUtils.trimToNull(notes.stream().map(CallNote::getValue).map(StringUtils::trimToNull).filter(Objects::nonNull)
+            .distinct().collect(Collectors.joining(" · ")));
+    }
+
 
     /** {@code STIF:Line::C01371:} → {@code C01371} */
     static String lineId(String siriLineRef) {
         return Stream.of(siriLineRef.split(":")).filter(StringUtils::isNotBlank).reduce((first, second) -> second).orElse(null);
-    }
-
-    /** "unknown" is sometimes given for no platform */
-    private static String platform(String value) {
-        String platform = StringUtils.trimToNull(value);
-        return platform == null || platform.equalsIgnoreCase("unknown") ? null : platform;
     }
 
     private static <T> String first(List<T> values, Function<T, String> value) {

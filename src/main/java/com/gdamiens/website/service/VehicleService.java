@@ -9,7 +9,9 @@ import com.gdamiens.website.controller.object.v2.Vehicle;
 import com.gdamiens.website.controller.object.v2.VehicleCall;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.exceptions.QuotaExceededException;
+import com.gdamiens.website.client.SiriValues;
 import com.gdamiens.website.client.siri.ArrivalPlatformName;
+import com.gdamiens.website.client.siri.DeparturePlatformName;
 import com.gdamiens.website.client.siri.DatedVehicleJourneyRef;
 import com.gdamiens.website.client.siri.DestinationDisplay;
 import com.gdamiens.website.client.siri.DestinationName;
@@ -54,6 +56,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -219,8 +222,16 @@ public class VehicleService {
         }
     }
 
-    /** The stop a vehicle left, and when; a null stop for a vehicle whose trip starts at its next stop */
-    private record Left(String stopAreaId, Instant at) {
+    /**
+     * The stop a vehicle left, and when; a null stop for a vehicle whose trip starts at its next stop
+     *
+     * @param measured its departure as measured by the feed ({@code ActualDepartureTime}), else null
+     */
+    private record Left(String stopAreaId, Instant at, Instant measured) {
+
+        Left(String stopAreaId, Instant at) {
+            this(stopAreaId, at, null);
+        }
     }
 
     /**
@@ -230,9 +241,20 @@ public class VehicleService {
      * @param number        SNCF train number, when given
      * @param destinationId stop area of its destination, when known
      * @param recorded      its last call already made, when the feed gives them
+     * @param originAimed   scheduled departure from its first stop ({@code OriginAimedDepartureTime}), when given
+     * @param trainLength   {@code short} or {@code long}, when given
      */
     private record Run(String id, String name, String number, String destination, String destinationId, List<TimedCall> calls,
-                       Left recorded) {
+                       Left recorded, Instant originAimed, String trainLength) {
+
+        Run withCalls(List<TimedCall> calls) {
+            return new Run(id, name, number, destination, destinationId, calls, recorded, originAimed, trainLength);
+        }
+
+        /** Its scheduled start and destination: the same journey whatever its ref; null when either is unknown */
+        String journeyKey() {
+            return originAimed == null || destinationId == null ? null : originAimed + ">" + destinationId;
+        }
     }
 
     private record ScheduleKey(String lineId, LocalDate date) {
@@ -356,6 +378,24 @@ public class VehicleService {
                 }
             }
         }
+        // A journey whose ref changed (T3a): the same scheduled start and destination, when only one vehicle has them
+        Map<String, Long> loadedKeys = loaded.stream().map(Vehicle::journeyKey).filter(Objects::nonNull)
+            .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+        Map<String, Long> candidateKeys = candidates.stream().map(candidate -> candidate.vehicle().journeyKey()).filter(Objects::nonNull)
+            .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+        for (int v = 0; v < loaded.size(); v++) {
+            String key = loaded.get(v).journeyKey();
+            if (same.containsKey(v) || key == null || loadedKeys.get(key) != 1 || candidateKeys.getOrDefault(key, 0L) != 1) {
+                continue;
+            }
+            for (Kept candidate : candidates) {
+                if (!found.contains(candidate) && key.equals(candidate.vehicle().journeyKey())) {
+                    found.add(candidate);
+                    same.put(v, candidate);
+                    break;
+                }
+            }
+        }
         if (perStop) {
             // The closest pairs first: the vehicle behind, expected a headway later, is never taken for this one
             record Match(int vehicle, Kept candidate, Duration gap) {
@@ -385,7 +425,7 @@ public class VehicleService {
         List<Kept> kept = new ArrayList<>();
         for (int v = 0; v < loaded.size(); v++) {
             Kept match = same.get(v);
-            kept.add(new Kept(match == null ? loaded.get(v) : withId(loaded.get(v), match.vehicle().id()), 0));
+            kept.add(new Kept(match == null ? loaded.get(v) : loaded.get(v).withId(match.vehicle().id()), 0));
         }
         for (Kept candidate : candidates) {
             Vehicle vehicle = candidate.vehicle();
@@ -413,12 +453,6 @@ public class VehicleService {
             .orElse(null);
     }
 
-    private static Vehicle withId(Vehicle vehicle, String id) {
-        return new Vehicle(id, vehicle.name(), vehicle.destination(), vehicle.direction(), vehicle.branch(), vehicle.fromStopId(),
-            vehicle.toStopId(), vehicle.toStopName(), vehicle.progress(), vehicle.expectedAt(), vehicle.delaySeconds(), vehicle.calls(),
-            vehicle.stale());
-    }
-
     /** [vehicle] as loaded at [at], moved along its segment at the same pace until [now], marked stale */
     private static Vehicle moved(Vehicle vehicle, Instant at, Instant now) {
         double progress = vehicle.progress();
@@ -431,7 +465,8 @@ public class VehicleService {
             .filter(call -> Optional.ofNullable(call.departureAt()).orElse(call.expectedAt()).isAfter(now.minus(PAST_MARGIN)))
             .toList();
         return new Vehicle(vehicle.id(), vehicle.name(), vehicle.destination(), vehicle.direction(), vehicle.branch(), vehicle.fromStopId(),
-            vehicle.toStopId(), vehicle.toStopName(), progress, vehicle.expectedAt(), vehicle.delaySeconds(), calls, true);
+            vehicle.toStopId(), vehicle.toStopName(), progress, vehicle.expectedAt(), vehicle.delaySeconds(), calls, true, vehicle.leftAt(),
+            vehicle.trainLength(), vehicle.journeyKey());
     }
 
     private static Run toRun(EstimatedVehicleJourney journey, Map<String, String> quayStopAreas, Instant now) {
@@ -444,8 +479,9 @@ public class VehicleService {
                 Instant departure = Optional.ofNullable(parse(call.getExpectedDepartureTime()))
                     .filter(time -> expected != null && time.isAfter(expected)).orElse(null);
                 Instant aimed = Optional.ofNullable(parse(call.getAimedArrivalTime())).orElse(parse(call.getAimedDepartureTime()));
-                String platform = Optional.ofNullable(call.getArrivalPlatformName()).map(ArrivalPlatformName::getValue)
-                    .filter(StringUtils::isNotBlank).orElse(null);
+                String platform = SiriValues.platform(
+                    Optional.ofNullable(call.getArrivalPlatformName()).map(ArrivalPlatformName::getValue).orElse(null),
+                    Optional.ofNullable(call.getDeparturePlatformName()).map(DeparturePlatformName::getValue).orElse(null));
                 return stopAreaId == null || expected == null ? null : new TimedCall(stopAreaId, expected, departure, aimed, platform);
             })
             .filter(Objects::nonNull)
@@ -468,7 +504,8 @@ public class VehicleService {
             .toList();
         String name = names.isEmpty() ? null : names.getFirst();
         String number = names.stream().filter(DepartureService::isTrainNumber).findFirst().orElse(null);
-        return new Run(id, name, number, destination(journey), destinationId, calls, recorded(journey, quayStopAreas));
+        return new Run(id, name, number, destination(journey), destinationId, calls, recorded(journey, quayStopAreas),
+            parse(journey.getOriginAimedDepartureTime()), SiriValues.trainLength(journey.getVehicleFeatureRef()));
     }
 
     private static int callCount(List<Run> runs) {
@@ -514,7 +551,7 @@ public class VehicleService {
                 left.add(calls.get(i));
             }
         }
-        return new Run(run.id(), run.name(), run.number(), run.destination(), run.destinationId(), left, run.recorded());
+        return run.withCalls(left);
     }
 
     /**
@@ -600,10 +637,10 @@ public class VehicleService {
             && position.index() == detail.directions().get(position.direction()).branches().get(position.branch()).stops().size() - 1;
     }
 
-    /** Every status given for the call says it is cancelled */
+    /** Every status given for the call says the stop is not served ({@code cancelled}, {@code missed}, whatever their case) */
     private static boolean cancelled(EstimatedCall call) {
-        List<String> statuses = Stream.of(call.getArrivalStatus(), call.getDepartureStatus()).filter(Objects::nonNull).toList();
-        return !statuses.isEmpty() && statuses.stream().allMatch("cancelled"::equalsIgnoreCase);
+        List<String> statuses = Stream.of(call.getArrivalStatus(), call.getDepartureStatus()).filter(StringUtils::isNotBlank).toList();
+        return !statuses.isEmpty() && statuses.stream().map(SiriValues::status).allMatch(SiriValues::gone);
     }
 
     /** The last call already made, at a known stop, with when the vehicle left it */
@@ -614,7 +651,7 @@ public class VehicleService {
                 Instant at = Stream.of(call.getActualDepartureTime(), call.getExpectedDepartureTime(), call.getActualArrivalTime(),
                     call.getAimedDepartureTime(), call.getAimedArrivalTime()).map(VehicleService::parse).filter(Objects::nonNull)
                     .findFirst().orElse(null);
-                return stopAreaId == null || at == null ? null : new Left(stopAreaId, at);
+                return stopAreaId == null || at == null ? null : new Left(stopAreaId, at, parse(call.getActualDepartureTime()));
             })
             .filter(Objects::nonNull)
             .max(Comparator.comparing(Left::at))
@@ -642,7 +679,11 @@ public class VehicleService {
             } else if (left != null) {
                 scheduled++;
             }
-            toVehicle(run, detail, left, rides, calls(run, names), now).ifPresent(vehicles::add);
+            toVehicle(run, detail, left, rides, calls(run, names), now)
+                // When it left the stop it comes from, when the feed measured it
+                .map(vehicle -> left != null && left.measured() != null && Objects.equals(left.stopAreaId(), vehicle.fromStopId())
+                    ? vehicle.withLeftAt(left.measured()) : vehicle)
+                .ifPresent(vehicles::add);
         }
         log.info("{} journeys of line {}: {} with their calls made, {} matched with their scheduled trip", runs.size(),
             detail.line().id(), recorded, scheduled);
@@ -744,6 +785,7 @@ public class VehicleService {
         List<TimedCall> following = run.calls().subList(1, Math.min(run.calls().size(), 4));
         TripStop best = null;
         Comparator<Candidate> order = Comparator.comparing(Candidate::sameNumber)
+            .thenComparing(Candidate::sameStart)
             .thenComparing(Candidate::matched)
             .thenComparing(Candidate::gap, Comparator.reverseOrder());
         Candidate bestCandidate = null;
@@ -765,17 +807,20 @@ public class VehicleService {
                         from = at + 1;
                     }
                 }
-                Candidate scored = new Candidate(sameNumber, matched, gap);
+                // The trip starting when the journey is scheduled to (OriginAimedDepartureTime)
+                boolean sameStart = run.originAimed() != null && run.originAimed().equals(candidate.trip().stops().getFirst().departure());
+                Candidate scored = new Candidate(sameNumber, sameStart, matched, gap);
                 if (bestCandidate == null || order.compare(scored, bestCandidate) > 0) {
                     bestCandidate = scored;
                     best = candidate;
                 }
             }
         }
-        return bestCandidate != null && (bestCandidate.sameNumber() || bestCandidate.matched() >= following.size()) ? best : null;
+        return bestCandidate != null && (bestCandidate.sameNumber() || bestCandidate.sameStart() || bestCandidate.matched() >= following.size())
+            ? best : null;
     }
 
-    private record Candidate(boolean sameNumber, int matched, Duration gap) {
+    private record Candidate(boolean sameNumber, boolean sameStart, int matched, Duration gap) {
     }
 
     /**
@@ -1192,7 +1237,7 @@ public class VehicleService {
         // the branch's terminus otherwise
         String headsign = destination >= 0 && run.destination() != null ? run.destination() : branch.stops().getLast().name();
         return new Vehicle(id, name, headsign, direction, branchIndex, from == null ? null : from.id(), to.id(), to.name(), progress,
-            next.expected(), delay(next), calls, false);
+            next.expected(), delay(next), calls, false, null, run.trainLength(), run.journeyKey());
     }
 
     private static VehicleCall call(TimedCall call, String stopName) {

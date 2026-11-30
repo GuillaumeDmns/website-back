@@ -2,6 +2,7 @@ package com.gdamiens.website.client;
 
 import com.gdamiens.website.client.siri.IDFMResponse;
 import com.gdamiens.website.client.siri.MonitoredStopVisit;
+import com.gdamiens.website.support.Fixtures;
 import com.gdamiens.website.support.SiriJson;
 import org.junit.jupiter.api.Test;
 
@@ -89,9 +90,55 @@ class StopCallTest {
         // Without one, or a stop area instead
         assertThat(StopCall.from(visits(new SiriJson.Visit("C00342", "Gare de la Croix de Berny", null, Instant.parse("2026-11-26T08:00:00Z"),
             null, null, null)).getFirst()).quayId()).isNull();
-        assertThat(StopCall.quayId("STIF:StopArea:SP:69767:")).isNull();
-        assertThat(StopCall.quayId("STIF:StopPoint:Q::")).isNull();
-        assertThat(StopCall.quayId(null)).isNull();
+        assertThat(SiriValues.quayId("STIF:StopArea:SP:69767:")).isNull();
+        assertThat(SiriValues.quayId("STIF:StopPoint:Q::")).isNull();
+        assertThat(SiriValues.quayId("")).isNull();
+        assertThat(SiriValues.quayId(null)).isNull();
+    }
+
+    @Test
+    void readsIdfmsSampleOfItsNewPlatform() {
+        // IDFM's sample answer for the new platform (Plaisir - Grignon, sent on 30 November 2026): asked for the stop area,
+        // each visit gives it as MonitoringRef, its quay in the stop assignments
+        List<StopCall> calls = PrimRealtimeClient.SIRI_JSON.readValue(Fixtures.json("prim/stop-monitoring-new-platform.json").toString(),
+                IDFMResponse.class)
+            .getSiri().getServiceDelivery().getStopMonitoringDelivery().getFirst().getMonitoredStopVisit().stream()
+            .map(StopCall::from).toList();
+
+        StopCall leaving = calls.get(0);
+        assertThat(leaving.destination()).isEqualTo("Paris Montparnasse");
+        assertThat(leaving.quayId()).isEqualTo("IDFM:472978");
+        assertThat(leaving.platform()).isEqualTo("2");
+        assertThat(leaving.departureStatus()).isEqualTo("delayed");
+        assertThat(leaving.boarding()).isTrue();
+        assertThat(leaving.trainLength()).isEqualTo("long");
+        assertThat(leaving.departureTime()).isEqualTo(Instant.parse("2026-10-23T08:00:20Z"));
+
+        // Ending its trip there: no departure time (""), no quay of departure (""), nobody boards
+        StopCall ending = calls.get(1);
+        assertThat(ending.boarding()).isFalse();
+        assertThat(ending.quayId()).isEqualTo("IDFM:470807");
+        assertThat(ending.expectedDeparture()).isNull();
+        assertThat(ending.departureTime()).isEqualTo(Instant.parse("2026-10-23T08:05:30Z"));
+
+        assertThat(calls.get(2).departureStatus()).isEqualTo("onTime");
+    }
+
+    @Test
+    void readsTheStatusesWhateverTheirSpellingAndTheDeparturePlatformFirst() {
+        String answer = SiriJson.stopMonitoring(List.of(new SiriJson.Visit("C01742", "Marne-la-Vallée", Instant.parse("2026-10-10T08:00:00Z"),
+                null, "2", null, null, "Châtelet-Les Halles")))
+            .replace("\"ArrivalPlatformName\"", "\"DepartureStatus\":\"\",\"ArrivalStatus\":\"CANCELLED\",\"DeparturePlatformName\":{\"value\":\"3\"},"
+                + "\"CallNote\":[{\"value\":\"Arrêt reporté rue Haute\"}],\"ArrivalPlatformName\"");
+        StopCall call = StopCall.from(PrimRealtimeClient.SIRI_JSON.readValue(answer, IDFMResponse.class)
+            .getSiri().getServiceDelivery().getStopMonitoringDelivery().getFirst().getMonitoredStopVisit().getFirst());
+
+        assertThat(call.departureStatus()).isEqualTo("cancelled");
+        assertThat(call.arrivalStatus()).isEqualTo("cancelled");
+        assertThat(call.platform()).isEqualTo("3");
+        assertThat(call.note()).isEqualTo("Arrêt reporté rue Haute");
+        assertThat(call.boarding()).isNull();
+        assertThat(call.trainLength()).isNull();
     }
 
     @Test

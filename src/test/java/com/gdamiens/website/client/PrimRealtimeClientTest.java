@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 /** The whole network's estimated-timetable, split by line as it is read */
 class PrimRealtimeClientTest {
@@ -51,6 +52,18 @@ class PrimRealtimeClientTest {
         assertThat(PrimRealtimeClient.readJourneys(lines.get("C01742"))).singleElement()
             .satisfies(journey -> assertThat(journey.getDestinationName()).singleElement()
                 .satisfies(name -> assertThat(name.getValue()).isEqualTo("Nation")));
+    }
+
+    @Test
+    void anUnknownOrEmptyEnumeratedValueDoesNotFailTheLine() {
+        String answer = SiriJson.estimatedTimetable(List.of(journey("M1-1", "C01371"), journey("M1-2", "C01371")))
+            .replaceFirst("\"DatedVehicleJourneyRef\"", "\"FirstOrLastJourney\":\"\",\"DatedVehicleJourneyRef\"");
+        answer = answer.replace("{\"value\":\"M1-2\"}", "{\"value\":\"M1-2\"},\"FirstOrLastJourney\":\"somethingNew\"");
+        assertThat(answer).contains("\"FirstOrLastJourney\":\"\"", "\"FirstOrLastJourney\":\"somethingNew\"");
+
+        assertThat(PrimRealtimeClient.readJourneys(split(answer).get("C01371")))
+            .extracting(journey -> journey.getDatedVehicleJourneyRef().getValue(), EstimatedVehicleJourney::getFirstOrLastJourney)
+            .containsExactly(tuple("M1-1", null), tuple("M1-2", null));
     }
 
     @Test

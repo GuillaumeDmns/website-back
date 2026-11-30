@@ -2,6 +2,7 @@ package com.gdamiens.website.service;
 
 import com.gdamiens.website.utils.ParisTime;
 import com.gdamiens.website.client.PrimRealtimeClient;
+import com.gdamiens.website.client.SiriValues;
 import com.gdamiens.website.client.StopCall;
 import com.gdamiens.website.controller.object.v2.Departure;
 import com.gdamiens.website.controller.object.v2.LineDepartures;
@@ -55,6 +56,12 @@ public class DepartureService {
 
     /** Departures that just left are still shown for a short while */
     private static final Duration PAST_MARGIN = Duration.ofSeconds(60);
+
+    /**
+     * A vehicle the real time says has arrived (and not left) stays listed this long after its departure time: a train
+     * late to leave whose times are not updated
+     */
+    private static final Duration STANDING_MARGIN = Duration.ofMinutes(10);
 
     private static final Pattern MISSION = Pattern.compile("[A-Z]{4}[0-9]{0,2}");
 
@@ -134,7 +141,7 @@ public class DepartureService {
             stopCalls = List.of();
         }
         return stopCalls.stream()
-            .filter(call -> lineId.equals(call.lineId()) && call.arrivalTime() != null)
+            .filter(call -> lineId.equals(call.lineId()) && call.arrivalTime() != null && !SiriValues.gone(call.arrivalStatus()))
             .map(call -> new Arrival(call.arrivalTime(), lineId,
                 Optional.ofNullable(call.vehicleJourneyName()).filter(DepartureService::isTrainNumber).orElse(null),
                 call.destination()))
@@ -179,8 +186,7 @@ public class DepartureService {
                     String destination = call.destination();
                     Departure departure = toDeparture(call, line);
 
-                    if (line != null && destination != null && departure != null && !isTerminating(destination, stop)
-                        && departure.time().isAfter(now.minus(PAST_MARGIN))) {
+                    if (line != null && destination != null && departure != null && boards(call, stop) && current(departure, now)) {
                         groups.computeIfAbsent(new GroupKey(line, destination), k -> new ArrayList<>()).add(departure);
                     }
                 }
@@ -228,7 +234,7 @@ public class DepartureService {
 
             Instant time = ParisTime.ofServiceDay(row.serviceDate(), row.departureSeconds());
             groups.computeIfAbsent(new GroupKey(line, row.headsign()), k -> new ArrayList<>())
-                .add(new Departure(time, time, false, null, null, null, null, null, null));
+                .add(Departure.scheduled(time, null, null));
         }
     }
 
@@ -250,13 +256,35 @@ public class DepartureService {
             return null;
         }
 
-        return new Departure(time, call.aimedTime(), true,
-            StringUtils.firstNonBlank(call.departureStatus(), call.arrivalStatus()),
+        String status = call.departureStatus();
+        Boolean atStop = SiriValues.DEPARTED.equals(status) ? Boolean.FALSE
+            : SiriValues.ARRIVED.equals(status) ? Boolean.TRUE : call.vehicleAtStop();
+        return new Departure(time, call.aimedTime(), true, status,
             line != null && line.replacement() ? null : call.platform(),
-            call.vehicleAtStop(),
+            atStop,
             Stream.of(call.vehicleJourneyName(), call.journeyNote()).filter(DepartureService::isMission).findFirst().orElse(null),
             Optional.ofNullable(call.vehicleJourneyName()).filter(DepartureService::isTrainNumber).orElse(null),
-            call.quayId());
+            call.quayId(), call.trainLength(), call.note());
+    }
+
+    /**
+     * Whether passengers may board there: not when the real time says so ({@code noBoarding}, a train ending its trip,
+     * IDFM's new platform), nor when the vehicle's destination is this stop (in case the feed doesn't say)
+     */
+    static boolean boards(StopCall call, StopAreaSummary stop) {
+        return !Boolean.FALSE.equals(call.boarding()) && !isTerminating(call.destination(), stop);
+    }
+
+    /**
+     * Still to be shown: not left over a minute ago, or said {@code arrived} by the real time (IDFM's new platform),
+     * for at most {@link #STANDING_MARGIN} after its time. Not for {@code VehicleAtStop}, said a minute and more after
+     * the vehicle left.
+     */
+    static boolean current(Departure departure, Instant now) {
+        if (departure.time().isAfter(now.minus(PAST_MARGIN))) {
+            return true;
+        }
+        return SiriValues.ARRIVED.equals(departure.status()) && departure.time().isAfter(now.minus(STANDING_MARGIN));
     }
 
     /** SNCF mission code: four letters, sometimes followed by digits ({@code POPI}, {@code TETE31}) */
