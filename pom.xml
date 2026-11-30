@@ -18,8 +18,8 @@
              In META-INF/build-info.properties (build.app.version), served by /api/health -->
         <app.version>dev</app.version>
         <java.version>25</java.version>
-        <springdoc-openapi-starter-webmvc-ui.version>3.2.0</springdoc-openapi-starter-webmvc-ui.version>
-        <bucket4j.version>8.22.0</bucket4j.version>
+        <springdoc-openapi-starter-webmvc-ui.version>3.2.1</springdoc-openapi-starter-webmvc-ui.version>
+        <bucket4j.version>8.23.0</bucket4j.version>
 
     </properties>
 
