@@ -1,6 +1,7 @@
 package com.gdamiens.website.service;
 
 import com.gdamiens.website.client.StopCall;
+import com.gdamiens.website.controller.object.v2.Departure;
 import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.StopAreaSummary;
 import com.gdamiens.website.model.TransportMode;
@@ -55,7 +56,7 @@ class DepartureServiceTest {
     void aReplacementBusHasNoPlatform() {
         // Its real time names the station it stands for (Place de Belgique / Bécon les Bruyères, 26 November 2026)
         StopCall call = new StopCall("C01847", "Paris Saint-Lazare", null, Instant.parse("2026-11-26T00:15:00Z"), null, null,
-            "onTime", null, "BECON LES BRUYERES", false, null, null, "Place de Belgique / Bécon les Bruyères", "IDFM:8082");
+            "onTime", null, "BECON LES BRUYERES", false, null, null, "Place de Belgique / Bécon les Bruyères", "IDFM:8082", null, null, null);
         LineSummary bus = new LineSummary("C01847", "L", "Remplacement Transilien L", TransportMode.BUS, "D282BE", "FFFFFF", true);
         LineSummary train = new LineSummary("C01740", "L", "L", TransportMode.TRANSILIEN, "D282BE", "FFFFFF");
 
@@ -63,11 +64,73 @@ class DepartureServiceTest {
         assertThat(DepartureService.toDeparture(call, train).platform()).isEqualTo("BECON LES BRUYERES");
     }
 
+    @Test
+    void nobodyBoardsATrainEndingItsTripHere() {
+        StopAreaSummary plaisir = new StopAreaSummary("IDFM:47885", "Plaisir - Grignon", 0, 0, null, List.of());
+        // The real time says so (IDFM's new platform), whatever the destination's name
+        assertThat(DepartureService.boards(passage("Plaisir Grignon (gare)", false), plaisir)).isFalse();
+        assertThat(DepartureService.boards(passage("Paris Montparnasse", true), plaisir)).isTrue();
+        // Else by the destination's name
+        assertThat(DepartureService.boards(passage("Plaisir - Grignon", null), plaisir)).isFalse();
+        assertThat(DepartureService.boards(passage("Plaisir - Grignon", true), plaisir)).isFalse();
+        assertThat(DepartureService.boards(passage("Paris Montparnasse", null), plaisir)).isTrue();
+    }
+
+    @Test
+    void aVehicleStandingAtTheStopStaysListedPastItsTime() {
+        Instant now = SEVEN_PM;
+        // Left over a minute ago
+        assertThat(DepartureService.current(departure(now.minusSeconds(90), "onTime", null), now)).isFalse();
+        // Still there by the real time (arrived): kept up to 10 min after its time
+        assertThat(DepartureService.current(departure(now.minusSeconds(300), "arrived", true), now)).isTrue();
+        assertThat(DepartureService.current(departure(now.minusSeconds(660), "arrived", true), now)).isFalse();
+        // Not for VehicleAtStop alone, said a minute and more after it left
+        assertThat(DepartureService.current(departure(now.minusSeconds(300), "onTime", true), now)).isFalse();
+        assertThat(DepartureService.current(departure(now.plusSeconds(60), "departed", false), now)).isTrue();
+    }
+
+    @Test
+    void arrivedMeansAtTheStopAndDepartedNoMore() {
+        StopCall arrived = withStatus("arrived", false);
+        StopCall departed = withStatus("departed", true);
+        StopCall said = withStatus("delayed", true);
+
+        assertThat(DepartureService.toDeparture(arrived, null).atStop()).isTrue();
+        assertThat(DepartureService.toDeparture(departed, null).atStop()).isFalse();
+        assertThat(DepartureService.toDeparture(said, null).atStop()).isTrue();
+        assertThat(DepartureService.toDeparture(said, null).status()).isEqualTo("delayed");
+    }
+
+    @Test
+    void aDepartureCarriesTheTrainLengthAndTheNote() {
+        StopCall call = new StopCall("C01740", "Paris Saint-Lazare", null, SEVEN_PM, null, null, "onTime", null, "2", false, null, null,
+            "Saint-Cloud", "IDFM:1", true, "short", "Arrêt reporté");
+
+        Departure departure = DepartureService.toDeparture(call, null);
+
+        assertThat(departure.trainLength()).isEqualTo("short");
+        assertThat(departure.note()).isEqualTo("Arrêt reporté");
+    }
+
+    private static StopCall withStatus(String status, boolean atStop) {
+        return new StopCall("C01740", "Paris Saint-Lazare", null, SEVEN_PM, null, null, status, null, null, atStop, null, null, "S", null,
+            null, null, null);
+    }
+
+    private static StopCall passage(String destination, Boolean boarding) {
+        return new StopCall("C01736", destination, null, SEVEN_PM, null, null, null, null, null, false, null, null, "Plaisir - Grignon",
+            null, boarding, null, null);
+    }
+
+    private static Departure departure(Instant time, String status, Boolean atStop) {
+        return new Departure(time, time, true, status, null, atStop, null, null, null, null, null);
+    }
+
     private static final Instant SEVEN_PM = Instant.parse("2026-10-12T19:00:00Z");
 
     private static StopCall call(String line, String destination, String stop, int minutes, int seconds, String train) {
         Instant time = SEVEN_PM.plusSeconds(minutes * 60L + seconds);
-        return new StopCall(line, destination, null, time, null, null, "onTime", null, null, false, null, train, stop, null);
+        return new StopCall(line, destination, null, time, null, null, "onTime", null, null, false, null, train, stop, null, null, null, null);
     }
 
     @Test

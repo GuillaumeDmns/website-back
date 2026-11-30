@@ -1,0 +1,262 @@
+{
+  "Siri": {
+    "ServiceDelivery": {
+      "ResponseTimestamp": "2026-10-23T07:20:09.338Z",
+      "ProducerRef": "IVTR_HET",
+      "ResponseMessageIdentifier": "IVTR_HET:ResponseMessage::40a50692-c478-4032-ba4f-bb568998fe75:LOC",
+      "StopMonitoringDelivery": [
+        {
+          "ResponseTimestamp": "2026-10-23T07:20:09.338Z",
+          "Version": "2.0",
+          "Status": "true",
+          "MonitoredStopVisit": [
+            {
+              "RecordedAtTime": "2026-10-23T07:20:01.625Z",
+              "ItemIdentifier": "df28d497-1a13-461c-9407-2f17ef96e195-31-47885",
+              "MonitoringRef": {
+                "value": "STIF:StopArea:SP:47885:"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "STIF:Line::C01736:"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DataFrameRef": {
+                    "value": "any"
+                  },
+                  "DatedVehicleJourneyRef": "SNCF_MAGENTA_REC:VehicleJourney::df28d497-1a13-461c-9407-2f17ef96e195:LOC"
+                },
+                "DestinationRef": {
+                  "value": "STIF:StopArea:SP:43238:"
+                },
+                "DestinationName": [
+                  {
+                    "value": "Paris Montparnasse"
+                  }
+                ],
+                "VehicleJourneyName": [
+                  {
+                    "value": "164882"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Plaisir - Grignon"
+                    }
+                  ],
+                  "VehicleAtStop": false,
+                  "DestinationDisplay": [
+                    {
+                      "value": "Paris Montparnasse"
+                    }
+                  ],
+                  "ArrivalStopAssignment": {
+                    "ExpectedQuayRef": {
+                      "value": "STIF:StopPoint:Q:472978:"
+                    }
+                  },
+                  "DepartureStopAssignment": {
+                    "ExpectedQuayRef": {
+                      "value": "STIF:StopPoint:Q:472978:"
+                    }
+                  },
+                  "ExpectedArrivalTime": "2026-10-23T07:59:20.000Z",
+                  "DeparturePlatformName": {
+                    "value": "2"
+                  },
+                  "ExpectedDepartureTime": "2026-10-23T08:00:20.000Z",
+                  "DepartureStatus": "delayed",
+                  "DepartureBoardingActivity": "boarding",
+                  "Order": 31,
+                  "AimedArrivalTime": "2026-10-23T07:34:20.000Z",
+                  "ArrivalPlatformName": {
+                    "value": "2"
+                  },
+                  "AimedDepartureTime": "2026-10-23T07:35:30.000Z",
+                  "ArrivalStatus": "delayed"
+                },
+                "TrainNumbers": {
+                  "TrainNumberRef": [
+                    {
+                      "value": "164882"
+                    }
+                  ]
+                },
+                "VehicleFeatureRef": [
+                  "longTrain"
+                ],
+                "DirectionRef": {
+                  "value": "Retour"
+                }
+              }
+            },
+            {
+              "RecordedAtTime": "2026-10-23T07:20:01.594Z",
+              "ItemIdentifier": "a6477c02-acb7-4d84-a0a2-45c818285980-28-47885",
+              "MonitoringRef": {
+                "value": "STIF:StopArea:SP:47885:"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "STIF:Line::C01736:"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DataFrameRef": {
+                    "value": "any"
+                  },
+                  "DatedVehicleJourneyRef": "SNCF_MAGENTA_REC:VehicleJourney::a6477c02-acb7-4d84-a0a2-45c818285980:LOC"
+                },
+                "DestinationRef": {
+                  "value": "STIF:StopArea:SP:47885:"
+                },
+                "DestinationName": [
+                  {
+                    "value": "Plaisir - Grignon"
+                  }
+                ],
+                "VehicleJourneyName": [
+                  {
+                    "value": "164565"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Plaisir - Grignon"
+                    }
+                  ],
+                  "VehicleAtStop": false,
+                  "DestinationDisplay": [
+                    {
+                      "value": "Plaisir - Grignon"
+                    }
+                  ],
+                  "ArrivalStopAssignment": {
+                    "ExpectedQuayRef": {
+                      "value": "STIF:StopPoint:Q:470807:"
+                    }
+                  },
+                  "DepartureStopAssignment": {
+                    "ExpectedQuayRef": {
+                      "value": ""
+                    }
+                  },
+                  "ExpectedArrivalTime": "2026-10-23T08:05:30.000Z",
+                  "DeparturePlatformName": {
+                    "value": "C"
+                  },
+                  "ExpectedDepartureTime": "",
+                  "DepartureStatus": "delayed",
+                  "DepartureBoardingActivity": "noBoarding",
+                  "Order": 28,
+                  "AimedArrivalTime": "2026-10-23T06:50:30.000Z",
+                  "ArrivalPlatformName": {
+                    "value": "C"
+                  },
+                  "ArrivalStatus": "delayed"
+                },
+                "TrainNumbers": {
+                  "TrainNumberRef": [
+                    {
+                      "value": "164565"
+                    }
+                  ]
+                },
+                "VehicleFeatureRef": [
+                  "longTrain"
+                ],
+                "DirectionRef": {
+                  "value": "Aller"
+                }
+              }
+            },
+            {
+              "RecordedAtTime": "2026-10-23T07:17:04.397Z",
+              "ItemIdentifier": "c945ea8e-3bf5-471b-9ea9-58dfd3e199e5-17-47885",
+              "MonitoringRef": {
+                "value": "STIF:StopArea:SP:47885:"
+              },
+              "MonitoredVehicleJourney": {
+                "LineRef": {
+                  "value": "STIF:Line::C01736:"
+                },
+                "FramedVehicleJourneyRef": {
+                  "DataFrameRef": {
+                    "value": "any"
+                  },
+                  "DatedVehicleJourneyRef": "SNCF_MAGENTA_REC:VehicleJourney::c945ea8e-3bf5-471b-9ea9-58dfd3e199e5:LOC"
+                },
+                "DestinationRef": {
+                  "value": "STIF:StopArea:SP:43157:"
+                },
+                "DestinationName": [
+                  {
+                    "value": "Mantes-la-Jolie"
+                  }
+                ],
+                "VehicleJourneyName": [
+                  {
+                    "value": "164669"
+                  }
+                ],
+                "MonitoredCall": {
+                  "StopPointName": [
+                    {
+                      "value": "Plaisir - Grignon"
+                    }
+                  ],
+                  "VehicleAtStop": false,
+                  "DestinationDisplay": [
+                    {
+                      "value": "Mantes-la-Jolie"
+                    }
+                  ],
+                  "ArrivalStopAssignment": {
+                    "ExpectedQuayRef": {
+                      "value": "STIF:StopPoint:Q:472484:"
+                    }
+                  },
+                  "DepartureStopAssignment": {
+                    "ExpectedQuayRef": {
+                      "value": "STIF:StopPoint:Q:472484:"
+                    }
+                  },
+                  "ExpectedArrivalTime": "2026-10-23T07:30:13.000Z",
+                  "DeparturePlatformName": {
+                    "value": "1"
+                  },
+                  "ExpectedDepartureTime": "2026-10-23T07:31:13.000Z",
+                  "DepartureStatus": "onTime",
+                  "DepartureBoardingActivity": "boarding",
+                  "Order": 17,
+                  "AimedArrivalTime": "2026-10-23T07:20:30.000Z",
+                  "ArrivalPlatformName": {
+                    "value": "1"
+                  },
+                  "AimedDepartureTime": "2026-10-23T07:21:30.000Z",
+                  "ArrivalStatus": "onTime"
+                },
+                "TrainNumbers": {
+                  "TrainNumberRef": [
+                    {
+                      "value": "164669"
+                    }
+                  ]
+                },
+                "VehicleFeatureRef": [
+                  "longTrain"
+                ],
+                "DirectionRef": {
+                  "value": "Aller"
+                }
+              }
+            }
+          ],
+          "StopLineNotice": [],
+          "ServiceException": []
+        }
+      ]
+    }
+  }
+}

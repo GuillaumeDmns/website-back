@@ -85,6 +85,6 @@ class RideServiceTest {
     }
 
     private static Departure departure(Instant time, String trainNumber) {
-        return new Departure(time, null, true, null, null, null, null, trainNumber, null);
+        return new Departure(time, null, true, null, null, null, null, trainNumber, null, null, null);
     }
 }

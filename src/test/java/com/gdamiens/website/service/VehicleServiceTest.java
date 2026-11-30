@@ -231,6 +231,67 @@ class VehicleServiceTest {
         assertThat(vehicle.branch()).isEqualTo(1);
         assertThat(vehicle.fromStopId()).isEqualTo(N1.id());
         assertThat(vehicle.progress()).isCloseTo(0.6, within(0.02));
+        // As measured
+        assertThat(vehicle.leftAt()).isEqualTo(at(-3));
+    }
+
+    @Test
+    void aStopLeftWithoutMeasuredTimeHasNoLeftAt() {
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
+
+        assertThat(single(service.getVehicles(TRAIN_LINE)).leftAt()).isNull();
+    }
+
+    @Test
+    void aTrainWithoutNumberIsTheScheduledTripStartingWhenItsJourneyIsScheduledTo() {
+        // Two trips without number reach M, A and Paris at the same times, one from each branch: the journey's
+        // scheduled start (OriginAimedDepartureTime) tells it comes from N1
+        trip("T-W", null, W1, -6, W2, -2, M, 2, A, 5, P, 9);
+        trip("T-N", null, N1, -7, N2, -3, M, 2, A, 5, P, 9);
+        feed(train("SNCF-4", null, call(M, 2), call(A, 5), call(P, 9)),
+            journey -> journey.put("OriginAimedDepartureTime", at(-7).toString()));
+
+        Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
+
+        assertThat(vehicle.branch()).isEqualTo(1);
+        assertThat(vehicle.fromStopId()).isEqualTo(N2.id());
+    }
+
+    @Test
+    void aJourneyWhoseRefChangesKeepsItsIdByItsScheduledStart() {
+        // As on the T3a: the same journey under another ref at the next load
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        feed(train("REF-1", null, call(M, 2), call(A, 5), call(P, 9)),
+            journey -> journey.put("OriginAimedDepartureTime", at(-6).toString()));
+        assertThat(single(service.getVehicles(TRAIN_LINE)).id()).isEqualTo("REF-1");
+
+        feed(train("REF-2", null, call(M, 2), call(A, 5), call(P, 9)),
+            journey -> journey.put("OriginAimedDepartureTime", at(-6).toString()));
+        Vehicle after = single(reload(TRAIN_LINE));
+
+        assertThat(after.id()).isEqualTo("REF-1");
+        assertThat(after.stale()).isFalse();
+    }
+
+    @Test
+    void aShortTrainIsSaidSoAndAnUnknownPlatformIsNone() {
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)), journey -> {
+            journey.putArray("VehicleFeatureRef").add("shortTrain");
+            ObjectNode atM = (ObjectNode) journey.path("EstimatedCalls").path("EstimatedCall").get(0);
+            atM.putObject("ArrivalPlatformName").put("value", "unknown");
+            ObjectNode atA = (ObjectNode) journey.path("EstimatedCalls").path("EstimatedCall").get(1);
+            atA.putObject("ArrivalPlatformName").put("value", "");
+            atA.putObject("DeparturePlatformName").put("value", "B");
+            ObjectNode atParis = (ObjectNode) journey.path("EstimatedCalls").path("EstimatedCall").get(2);
+            atParis.putObject("ArrivalPlatformName").put("value", "UNKNOWN");
+        });
+
+        Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
+
+        assertThat(vehicle.trainLength()).isEqualTo("short");
+        assertThat(vehicle.calls()).extracting(VehicleCall::platform).containsExactly(null, "B", null);
     }
 
     @Test
@@ -288,6 +349,24 @@ class VehicleServiceTest {
 
         assertThat(vehicle.toStopId()).isEqualTo(A.id());
         assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("A", "Paris");
+    }
+
+    @Test
+    void aStopCancelledOrMissedWhateverTheSpellingIsNotTheNextStop() {
+        // The estimated-timetable of IDFM's new platform spells its statuses CANCELLED, MISSED…
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)), journey -> {
+            ObjectNode atM = (ObjectNode) journey.path("EstimatedCalls").path("EstimatedCall").get(0);
+            atM.put("ArrivalStatus", "CANCELLED");
+            atM.put("DepartureStatus", "");
+            ObjectNode atA = (ObjectNode) journey.path("EstimatedCalls").path("EstimatedCall").get(1);
+            atA.put("ArrivalStatus", "MISSED");
+        });
+
+        Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
+
+        assertThat(vehicle.toStopId()).isEqualTo(P.id());
+        assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("Paris");
     }
 
     @Test

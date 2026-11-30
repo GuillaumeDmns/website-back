@@ -54,6 +54,8 @@ public class EstimatedCall {
     private String journeyNote;
     private FirstOrLastJourneyEnum firstOrLastJourney;
 
+    @JsonProperty("DeparturePlatformName")
+    private DeparturePlatformName departurePlatformName;
     @JsonIgnore
     private Map<String, Object> additionalProperties = new HashMap<String, Object>();
 
@@ -179,6 +181,16 @@ public class EstimatedCall {
 
     public void setFirstOrLastJourney(FirstOrLastJourneyEnum firstOrLastJourney) {
         this.firstOrLastJourney = firstOrLastJourney;
+    }
+
+    @JsonProperty("DeparturePlatformName")
+    public DeparturePlatformName getDeparturePlatformName() {
+        return departurePlatformName;
+    }
+
+    @JsonProperty("DeparturePlatformName")
+    public void setDeparturePlatformName(DeparturePlatformName departurePlatformName) {
+        this.departurePlatformName = departurePlatformName;
     }
 
     @JsonAnyGetter
