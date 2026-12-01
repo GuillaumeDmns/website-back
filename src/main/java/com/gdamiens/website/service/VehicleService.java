@@ -11,6 +11,9 @@ import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.exceptions.QuotaExceededException;
 import com.gdamiens.website.client.SiriValues;
 import com.gdamiens.website.client.siri.ArrivalPlatformName;
+import com.gdamiens.website.client.siri.ArrivalStopAssignment;
+import com.gdamiens.website.client.siri.DepartureStopAssignment;
+import com.gdamiens.website.client.siri.ExpectedQuayRef;
 import com.gdamiens.website.client.siri.DeparturePlatformName;
 import com.gdamiens.website.client.siri.DatedVehicleJourneyRef;
 import com.gdamiens.website.client.siri.DestinationDisplay;
@@ -149,6 +152,14 @@ public class VehicleService {
     /** Vehicles of each line's last load, to keep the ones missing for a while and their ids */
     private final Map<String, Previous> previous = new ConcurrentHashMap<>();
 
+    /**
+     * Stop area of each zone ({@code zone:58566}, SIRI {@code STIF:StopArea:SP:58566:}, IDFM's "zone d'arrêts", not in
+     * the GTFS but for trains' monomodal stop places), learned from the calls giving both their zone and their quay
+     * (IDFM's new platform gives a call's zone as its StopPointRef, its quay in its stop assignments, and only the
+     * zone for the calls already made); kept from load to load and line to line until the next GTFS import
+     */
+    private final Map<String, String> zoneStopAreas = new ConcurrentHashMap<>();
+
     /** Journeys of each line's last load that have been seen with several calls (see {@link #withoutTerminusSlots}) */
     private final Map<String, Seen> withCalls = new ConcurrentHashMap<>();
 
@@ -185,6 +196,7 @@ public class VehicleService {
     @EventListener(GtfsImportedEvent.class)
     public void onGtfsImported() {
         schedules.invalidateAll();
+        zoneStopAreas.clear();
         cache.invalidateAll();
         networkCache.invalidateAll();
     }
@@ -312,15 +324,7 @@ public class VehicleService {
             return List.of();
         }
 
-        // SIRI StopPointRef (STIF:StopPoint:Q:<id>:) is the GTFS quay IDFM:<id>, or IDFM:monomodalStopPlace:<id> (RER)
-        Set<String> quayIds = new HashSet<>();
-        journeys.forEach(journey -> {
-            calls(journey).forEach(call -> Optional.ofNullable(quayId(call)).ifPresent(quayIds::add));
-            recordedCalls(journey).forEach(call -> Optional.ofNullable(quayId(call)).ifPresent(quayIds::add));
-            Optional.ofNullable(destinationRef(journey)).ifPresent(quayIds::add);
-        });
-        quayIds.addAll(quayIds.stream().map(VehicleService::monomodal).toList());
-        Map<String, String> quayStopAreas = networkRepository.findStopAreasOfQuays(quayIds);
+        Map<String, String> quayStopAreas = stopAreas(journeys);
 
         Instant now = Instant.now();
         List<Run> runs = journeys.stream().map(journey -> toRun(journey, quayStopAreas, now)).filter(run -> !run.calls().isEmpty()).toList();
@@ -491,9 +495,9 @@ public class VehicleService {
             .toList();
         String id = Optional.ofNullable(journey.getDatedVehicleJourneyRef()).map(DatedVehicleJourneyRef::getValue).orElse(null);
         String destinationRef = destinationRef(journey);
-        // A stop area ref (STIF:StopArea:SP:<id>:) may directly be the GTFS one
+        // A stop area ref (STIF:StopArea:SP:<id>:) not known as a zone may directly be the GTFS one (IDFM's former platform)
         String destinationId = destinationRef == null ? null
-            : Optional.ofNullable(stopArea(destinationRef, quayStopAreas)).orElse(destinationRef);
+            : Optional.ofNullable(stopArea(destinationRef, quayStopAreas)).orElse(destinationRef.replace(ZONE, "IDFM:"));
         // The train's number or mission code; JourneyPatternName replaces JourneyNote on IDFM's new real-time platform
         List<String> names = Stream.of(
                 Optional.ofNullable(journey.getVehicleJourneyName()).orElse(List.of()).stream().map(VehicleJourneyName::getValue),
@@ -1336,30 +1340,103 @@ public class VehicleService {
         return Optional.ofNullable(journey.getRecordedCalls()).map(RecordedCalls::getRecordedCall).orElse(List.of());
     }
 
-    private static String quayId(EstimatedCall call) {
-        return gtfsId(Optional.ofNullable(call.getStopPointRef()).map(StopPointRef::getValue).orElse(null));
+    /**
+     * Stop area of every stop key of the journeys ({@link #quayId}): a quay's from the GTFS (or its monomodal stop place,
+     * trains), a zone's from the GTFS monomodal stop place of the same id, else as learned ({@link #zoneStopAreas})
+     */
+    private Map<String, String> stopAreas(List<EstimatedVehicleJourney> journeys) {
+        Set<String> keys = new HashSet<>();
+        journeys.forEach(journey -> {
+            calls(journey).forEach(call -> Optional.ofNullable(quayId(call)).ifPresent(keys::add));
+            recordedCalls(journey).forEach(call -> Optional.ofNullable(quayId(call)).ifPresent(keys::add));
+            Optional.ofNullable(destinationRef(journey)).ifPresent(keys::add);
+            // The zones of the calls whose quay is given, to learn them
+            calls(journey).forEach(call -> Optional.ofNullable(stopPointKey(call)).ifPresent(keys::add));
+        });
+        // A zone's id is never asked as a quay's: the two kinds of ids may be the same numbers
+        Set<String> asked = new HashSet<>();
+        keys.forEach(key -> {
+            if (!key.startsWith(ZONE)) {
+                asked.add(key);
+            }
+            asked.add(monomodal(key));
+        });
+        Map<String, String> found = networkRepository.findStopAreasOfQuays(asked);
+        Map<String, String> stopAreas = new HashMap<>();
+        keys.stream().filter(key -> !key.startsWith(ZONE)).forEach(key -> {
+            String stopArea = found.getOrDefault(key, found.get(monomodal(key)));
+            if (stopArea != null) {
+                stopAreas.put(key, stopArea);
+            }
+        });
+        journeys.forEach(journey -> calls(journey).forEach(call -> {
+            String zone = stopPointKey(call);
+            String quay = assignedQuay(call);
+            String stopArea = quay == null ? null : stopAreas.get(quay);
+            if (zone != null && zone.startsWith(ZONE) && stopArea != null) {
+                zoneStopAreas.put(zone, stopArea);
+            }
+        }));
+        keys.stream().filter(key -> key.startsWith(ZONE)).forEach(key -> {
+            String stopArea = Optional.ofNullable(found.get(monomodal(key))).orElse(zoneStopAreas.get(key));
+            if (stopArea != null) {
+                stopAreas.put(key, stopArea);
+            }
+        });
+        return stopAreas;
     }
 
+    /** Prefix of a zone's key ({@code zone:58566}) */
+    private static final String ZONE = "zone:";
+
+    /**
+     * Where the call is: its quay ({@code IDFM:<id>}) from its stop assignments (departure's, else arrival's), else its
+     * StopPointRef: a quay, or a zone ({@code zone:<id>}, IDFM's new platform)
+     */
+    private static String quayId(EstimatedCall call) {
+        return Optional.ofNullable(assignedQuay(call)).orElseGet(() -> stopPointKey(call));
+    }
+
+    /** The calls already made only give their StopPointRef */
     private static String quayId(RecordedCall call) {
-        return gtfsId(Optional.ofNullable(call.getStopPointRef()).map(StopPointRef::getValue).orElse(null));
+        return stopKey(Optional.ofNullable(call.getStopPointRef()).map(StopPointRef::getValue).orElse(null));
+    }
+
+    private static String stopPointKey(EstimatedCall call) {
+        return stopKey(Optional.ofNullable(call.getStopPointRef()).map(StopPointRef::getValue).orElse(null));
+    }
+
+    /** The quay of the call's {@code ExpectedQuayRef}, departure's else arrival's; null without */
+    private static String assignedQuay(EstimatedCall call) {
+        return Stream.of(
+                Optional.ofNullable(call.getDepartureStopAssignment()).map(DepartureStopAssignment::getExpectedQuayRef)
+                    .map(ExpectedQuayRef::getValue).orElse(null),
+                Optional.ofNullable(call.getArrivalStopAssignment()).map(ArrivalStopAssignment::getExpectedQuayRef)
+                    .map(ExpectedQuayRef::getValue).orElse(null))
+            .map(SiriValues::quayId)
+            .filter(Objects::nonNull)
+            .findFirst().orElse(null);
     }
 
     private static String destinationRef(EstimatedVehicleJourney journey) {
-        return gtfsId(Optional.ofNullable(journey.getDestinationRef()).map(DestinationRef::getValue).orElse(null));
+        return stopKey(Optional.ofNullable(journey.getDestinationRef()).map(DestinationRef::getValue).orElse(null));
     }
 
-    /** STIF:StopPoint:Q:<id>: or STIF:StopArea:SP:<id>: → IDFM:<id> */
-    private static String gtfsId(String ref) {
+    /** {@code STIF:StopPoint:Q:<id>:} → {@code IDFM:<id>}, {@code STIF:StopArea:SP:<id>:} → {@code zone:<id>} */
+    private static String stopKey(String ref) {
         String[] parts = ref == null ? new String[0] : ref.split(":");
-        return parts.length > 3 ? "IDFM:" + parts[3] : null;
+        if (parts.length <= 3 || StringUtils.isBlank(parts[3])) {
+            return null;
+        }
+        return parts[1].equals("StopArea") ? ZONE + parts[3] : "IDFM:" + parts[3];
     }
 
-    private static String monomodal(String quayId) {
-        return "IDFM:monomodalStopPlace:" + quayId.substring("IDFM:".length());
+    private static String monomodal(String key) {
+        return "IDFM:monomodalStopPlace:" + key.substring(key.indexOf(':') + 1);
     }
 
-    private static String stopArea(String quayId, Map<String, String> quayStopAreas) {
-        return quayId == null ? null : quayStopAreas.getOrDefault(quayId, quayStopAreas.get(monomodal(quayId)));
+    private static String stopArea(String key, Map<String, String> stopAreas) {
+        return key == null ? null : stopAreas.get(key);
     }
 
     private static String normalize(String name) {

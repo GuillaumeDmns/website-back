@@ -56,6 +56,10 @@ public class EstimatedCall {
 
     @JsonProperty("DeparturePlatformName")
     private DeparturePlatformName departurePlatformName;
+    @JsonProperty("ArrivalStopAssignment")
+    private ArrivalStopAssignment arrivalStopAssignment;
+    @JsonProperty("DepartureStopAssignment")
+    private DepartureStopAssignment departureStopAssignment;
     @JsonIgnore
     private Map<String, Object> additionalProperties = new HashMap<String, Object>();
 
@@ -191,6 +195,26 @@ public class EstimatedCall {
     @JsonProperty("DeparturePlatformName")
     public void setDeparturePlatformName(DeparturePlatformName departurePlatformName) {
         this.departurePlatformName = departurePlatformName;
+    }
+
+    @JsonProperty("ArrivalStopAssignment")
+    public ArrivalStopAssignment getArrivalStopAssignment() {
+        return arrivalStopAssignment;
+    }
+
+    @JsonProperty("ArrivalStopAssignment")
+    public void setArrivalStopAssignment(ArrivalStopAssignment arrivalStopAssignment) {
+        this.arrivalStopAssignment = arrivalStopAssignment;
+    }
+
+    @JsonProperty("DepartureStopAssignment")
+    public DepartureStopAssignment getDepartureStopAssignment() {
+        return departureStopAssignment;
+    }
+
+    @JsonProperty("DepartureStopAssignment")
+    public void setDepartureStopAssignment(DepartureStopAssignment departureStopAssignment) {
+        this.departureStopAssignment = departureStopAssignment;
     }
 
     @JsonAnyGetter
