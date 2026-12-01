@@ -236,6 +236,48 @@ class VehicleServiceTest {
     }
 
     @Test
+    void onIdfmsNewPlatformCallsGiveTheirZoneAndTheirQuayAndTheCallsMadeOnlyTheirZone() {
+        // As on line L on 1 December 2026: StopPointRef is the call's zone (STIF:StopArea:SP:<id>:), its quay is in its
+        // stop assignments, and the calls already made only give their zone. Zone 3 here is N1's zone: the same number
+        // as M's quay, never taken for it.
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        trip("T-N2", "123459", N1, 1, N2, 5, M, 9, A, 12, P, 16);
+        JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(
+            train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)),
+            // The next train, still to leave N1: its call there tells N1's zone
+            train("SNCF-2", "123459", call(N1, 1), call(N2, 5), call(M, 9), call(A, 12), call(P, 16)))));
+        Map<StopRef, Integer> zones = Map.of(N1, 3, N2, 907, M, 903, A, 904, P, 905);
+        for (JsonNode journey : journeys(root)) {
+            for (JsonNode node : journey.path("EstimatedCalls").path("EstimatedCall")) {
+                ObjectNode call = (ObjectNode) node;
+                String quay = call.path("StopPointRef").path("value").asString();
+                StopRef stop = zones.keySet().stream().filter(s -> quay.equals("STIF:StopPoint:Q:" + quayOf(s).substring(5) + ":"))
+                    .findFirst().orElseThrow();
+                call.putObject("StopPointRef").put("value", "STIF:StopArea:SP:" + zones.get(stop) + ":");
+                call.putObject("ArrivalStopAssignment").putObject("ExpectedQuayRef").put("value", quay);
+                call.putObject("DepartureStopAssignment").putObject("ExpectedQuayRef").put("value", quay);
+            }
+            ((ObjectNode) journey).putObject("DestinationRef").put("value", "STIF:StopArea:SP:905:");
+        }
+        ObjectNode first = (ObjectNode) journeys(root).get(0);
+        ObjectNode recorded = first.putObject("RecordedCalls").putArray("RecordedCall").addObject();
+        recorded.putObject("StopPointRef").put("value", "STIF:StopArea:SP:3:");
+        recorded.put("Order", 1);
+        recorded.put("AimedDepartureTime", at(-6).toString());
+        recorded.put("ActualDepartureTime", at(-3).toString());
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(parse(root));
+
+        Vehicle vehicle = service.getVehicles(TRAIN_LINE).stream().filter(v -> v.id().equals("SNCF-1")).findFirst().orElseThrow();
+
+        // N1 as the calls made say (not N2 as the schedule would, nor M by quay 3), the next stops by their quays
+        assertThat(vehicle.fromStopId()).isEqualTo(N1.id());
+        assertThat(vehicle.leftAt()).isEqualTo(at(-3));
+        assertThat(vehicle.toStopId()).isEqualTo(M.id());
+        assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("M", "A", "Paris");
+        assertThat(vehicle.destination()).isEqualTo("Paris");
+    }
+
+    @Test
     void aStopLeftWithoutMeasuredTimeHasNoLeftAt() {
         trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
         feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
