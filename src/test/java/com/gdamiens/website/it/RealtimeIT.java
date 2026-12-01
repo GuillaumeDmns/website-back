@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -345,7 +346,10 @@ class RealtimeIT extends IntegrationTest {
         List<Instant> departures = rides.stream().map(departure).toList();
         assertThat(departures).hasSizeGreaterThan(2).doesNotHaveDuplicates();
         for (int k = 1; k < departures.size(); k++) {
-            assertThat(Duration.between(departures.get(k - 1), departures.get(k))).isEqualTo(Duration.ofMinutes(15));
+            // Every 15 min, but for the night: its last bus at 02:30, its first at 03:00 (the tests running between
+            // midnight and 03:00)
+            boolean night = departures.get(k).atZone(ParisTime.ZONE).toLocalTime().equals(LocalTime.of(3, 0));
+            assertThat(Duration.between(departures.get(k - 1), departures.get(k))).isEqualTo(Duration.ofMinutes(night ? 30 : 15));
         }
         assertThat(rides).allSatisfy(ride -> {
             assertThat(ride.path("arrivalSource").asString()).isEqualTo("scheduled");
