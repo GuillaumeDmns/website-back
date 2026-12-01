@@ -43,6 +43,7 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -275,6 +276,39 @@ class VehicleServiceTest {
         assertThat(vehicle.toStopId()).isEqualTo(M.id());
         assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("M", "A", "Paris");
         assertThat(vehicle.destination()).isEqualTo("Paris");
+    }
+
+    @Test
+    void aTrainsPlatformsMissingFromTheGtfsAreItsStations() {
+        // As on line L on 2 December 2026: each call's quay is a platform (STIF:StopPoint:Q:471815:) that the GTFS
+        // doesn't have, its zone the station's monomodal stop place (IDFM:monomodalStopPlace:47923) that it has. Every
+        // stop must stay, not only the terminus.
+        doAnswer(invocation -> {
+            Map<String, String> stopAreas = new HashMap<>();
+            for (Object id : (Iterable<?>) invocation.getArgument(0)) {
+                // monomodalStopPlace:90<quay> is the station of quay <quay>
+                if (id.toString().matches("IDFM:monomodalStopPlace:90\\d+")) {
+                    int quay = Integer.parseInt(id.toString().substring("IDFM:monomodalStopPlace:90".length()));
+                    stopAreas.put(id.toString(), "IDFM:8" + "%04d".formatted(quay));
+                }
+            }
+            return stopAreas;
+        }).when(networkRepository).findStopAreasOfQuays(any());
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)), journey -> {
+            for (JsonNode node : journey.path("EstimatedCalls").path("EstimatedCall")) {
+                ObjectNode call = (ObjectNode) node;
+                String quay = call.path("StopPointRef").path("value").asString().replaceAll("\\D", "");
+                call.putObject("StopPointRef").put("value", "STIF:StopArea:SP:90" + quay + ":");
+                call.putObject("DepartureStopAssignment").putObject("ExpectedQuayRef").put("value", "STIF:StopPoint:Q:47" + quay + ":");
+            }
+            journey.putObject("DestinationRef").put("value", "STIF:StopArea:SP:905:");
+        });
+
+        Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
+
+        assertThat(vehicle.toStopId()).isEqualTo(M.id());
+        assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("M", "A", "Paris");
     }
 
     @Test
