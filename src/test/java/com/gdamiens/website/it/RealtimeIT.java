@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -308,6 +309,17 @@ class RealtimeIT extends IntegrationTest {
             Instant.parse(stopping.path("stops").path(1).path("time").asString()))).isEqualTo(Duration.ofMinutes(3));
     }
 
+    /**
+     * The 341's scheduled departures: every 15 min, but for the night, its last bus at 02:30 and its first at 03:00
+     * (the tests running between midnight and 03:00)
+     */
+    private static void everyQuarterHour(List<Instant> departures) {
+        for (int k = 1; k < departures.size(); k++) {
+            boolean night = departures.get(k).atZone(ParisTime.ZONE).toLocalTime().equals(LocalTime.of(3, 0));
+            assertThat(Duration.between(departures.get(k - 1), departures.get(k))).isEqualTo(Duration.ofMinutes(night ? 30 : 15));
+        }
+    }
+
     @Test
     void givesEachBusOnceWhenItsLineServesTwoStopsOfTheStopArea() {
         // The 341 at Péreire: each bus listed at its two stops of the same name, a minute apart, without scheduled time
@@ -324,9 +336,7 @@ class RealtimeIT extends IntegrationTest {
         assertThat(departures.getFirst()).isEqualTo(now.plusSeconds(300));
         assertThat(departures).doesNotHaveDuplicates().doesNotContain(now.plusSeconds(360));
         // Then the schedule: each bus once, a quarter of an hour apart, to the first stop of Étoile
-        for (int k = 2; k < departures.size(); k++) {
-            assertThat(Duration.between(departures.get(k - 1), departures.get(k))).isEqualTo(Duration.ofMinutes(15));
-        }
+        everyQuarterHour(departures.subList(1, departures.size()));
         assertThat(rides.values().stream().skip(1)).isNotEmpty().allSatisfy(ride -> assertThat(rideTime(ride)).isEqualTo(Duration.ofMinutes(2)));
     }
 
@@ -344,9 +354,7 @@ class RealtimeIT extends IntegrationTest {
         }
         List<Instant> departures = rides.stream().map(departure).toList();
         assertThat(departures).hasSizeGreaterThan(2).doesNotHaveDuplicates();
-        for (int k = 1; k < departures.size(); k++) {
-            assertThat(Duration.between(departures.get(k - 1), departures.get(k))).isEqualTo(Duration.ofMinutes(15));
-        }
+        everyQuarterHour(departures);
         assertThat(rides).allSatisfy(ride -> {
             assertThat(ride.path("arrivalSource").asString()).isEqualTo("scheduled");
             assertThat(rideTime(ride)).isEqualTo(Duration.ofMinutes(2));
