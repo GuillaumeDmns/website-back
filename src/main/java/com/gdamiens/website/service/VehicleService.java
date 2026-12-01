@@ -1,6 +1,7 @@
 package com.gdamiens.website.service;
 
 import com.gdamiens.website.client.PrimRealtimeClient;
+import com.gdamiens.website.controller.object.v2.DepartedRide;
 import com.gdamiens.website.controller.object.v2.LineBranch;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LineDirection;
@@ -11,6 +12,8 @@ import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.exceptions.QuotaExceededException;
 import com.gdamiens.website.client.SiriValues;
 import com.gdamiens.website.client.siri.ArrivalPlatformName;
+import com.gdamiens.website.client.siri.TrainNumberRef;
+import com.gdamiens.website.client.siri.TrainNumbers;
 import com.gdamiens.website.client.siri.ArrivalStopAssignment;
 import com.gdamiens.website.client.siri.DepartureStopAssignment;
 import com.gdamiens.website.client.siri.ExpectedQuayRef;
@@ -175,6 +178,15 @@ public class VehicleService {
     /** Vehicles placed from a network snapshot: once per line and snapshot */
     private final TtlCache<NetworkKey, List<Vehicle>> networkCache = new TtlCache<>(Duration.ofMinutes(3), 1000);
 
+    /** Departures measured at a stop area, once per snapshot */
+    private final TtlCache<DepartedKey, List<DepartedRide>> departedCache = new TtlCache<>(Duration.ofMinutes(3), 2000);
+
+    private record DepartedKey(String lineId, String stopAreaId, Instant at) {
+    }
+
+    /** How long a measured departure is given back */
+    private static final Duration DEPARTED_FOR = Duration.ofMinutes(30);
+
     private record NetworkKey(String lineId, Instant at) {
     }
 
@@ -218,6 +230,44 @@ public class VehicleService {
             // The guests' share is used up: no vehicles for this caller, not cached so that accounts keep them
             return List.of();
         }
+    }
+
+    /**
+     * The line's vehicles the real time measured leaving a stop area in the last half hour, the last one first, from the
+     * calls already made of the network snapshot ({@code ActualDepartureTime}): never a request of their own (a line's
+     * estimated-timetable has a small quota), empty without the snapshot (development machine, a line it lacks). Being
+     * asked keeps the snapshot coming like watching the line's vehicles does.
+     */
+    public List<DepartedRide> getDeparted(String lineId, String stopAreaId) {
+        pacing.watch(lineId);
+        Optional<NetworkVehicleFeed.Line> network = networkFeed.line(lineId);
+        if (network.isEmpty()) {
+            return List.of();
+        }
+        NetworkVehicleFeed.Line line = network.get();
+        return departedCache.get(new DepartedKey(lineId, stopAreaId, line.at()), key -> departed(line.journeys(), stopAreaId));
+    }
+
+    private List<DepartedRide> departed(List<EstimatedVehicleJourney> journeys, String stopAreaId) {
+        Map<String, String> stopAreas = stopAreas(journeys);
+        Instant since = Instant.now().minus(DEPARTED_FOR);
+        List<DepartedRide> departed = new ArrayList<>();
+        for (EstimatedVehicleJourney journey : journeys) {
+            String number = Stream.concat(
+                    Optional.ofNullable(journey.getVehicleJourneyName()).orElse(List.of()).stream().map(VehicleJourneyName::getValue),
+                    Optional.ofNullable(journey.getTrainNumbers()).map(TrainNumbers::getTrainNumberRef).orElse(List.of()).stream()
+                        .map(TrainNumberRef::getValue))
+                .filter(DepartureService::isTrainNumber)
+                .findFirst().orElse(null);
+            for (RecordedCall call : recordedCalls(journey)) {
+                Instant left = parse(call.getActualDepartureTime());
+                if (left != null && left.isAfter(since) && stopAreaId.equals(stopArea(quayId(call), stopAreas))) {
+                    departed.add(new DepartedRide(number, parse(call.getAimedDepartureTime()), left, destination(journey)));
+                }
+            }
+        }
+        departed.sort(Comparator.comparing(DepartedRide::leftAt).reversed());
+        return departed;
     }
 
     /**

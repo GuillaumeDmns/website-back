@@ -218,6 +218,30 @@ class RealtimeIT extends IntegrationTest {
     }
 
     @Test
+    void tellsWhenVehiclesLeftAStopFromTheNetworkFeedOnly() {
+        // A Noctilien measured leaving Châtelet a minute ago (a call already made, IDFM's new platform)
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        String recorded = "\"RecordedCalls\":{\"RecordedCall\":[{\"StopPointRef\":{\"value\":\"STIF:StopPoint:Q:1003:\"},"
+            + "\"AimedDepartureTime\":\"" + now.minusSeconds(120) + "\",\"ActualDepartureTime\":\"" + now.minusSeconds(60) + "\"}]},";
+        EXTERNAL.on("/prim/estimated-timetable", request -> Response.json(SiriJson.estimatedTimetable("ALL".equals(request.param("LineRef"))
+            ? List.of(new SiriJson.Journey("N11-NET-2", MiniGtfs.NOCTILIEN_11, "Nation", "IDFM:3003", null,
+                List.of(new SiriJson.Call("IDFM:3003", now.plusSeconds(600), now.plusSeconds(600)))))
+            : List.of()).replace("\"EstimatedCalls\"", recorded + "\"EstimatedCalls\"")));
+        networkVehicleFeed.read();
+
+        JsonNode departed = user.get("/api/v2/lines/" + MiniGtfs.NOCTILIEN_11 + "/departed?from=" + MiniGtfs.CHATELET).json();
+
+        assertThat(departed).singleElement().satisfies(ride -> {
+            assertThat(Instant.parse(ride.path("leftAt").asString())).isEqualTo(now.minusSeconds(60));
+            assertThat(Instant.parse(ride.path("aimedTime").asString())).isEqualTo(now.minusSeconds(120));
+            assertThat(ride.path("destination").asString()).isEqualTo("Nation");
+        });
+        // Never the line's own estimated-timetable
+        assertThat(EXTERNAL.requests("/prim/estimated-timetable")).extracting(request -> request.param("LineRef")).containsOnly("ALL");
+        assertThat(user.get("/api/v2/lines/C99999/departed?from=" + MiniGtfs.CHATELET).status()).isEqualTo(404);
+    }
+
+    @Test
     void followsVehiclesStopByStopWhenJourneysMixThem() {
         // RATP lines only give the next passages per stop, under made-up journeys mixing vehicles: one train is at
         // Châtelet (its first stop) leaving in 2 min, then Gare de Lyon +4, Nation +6; another left Châtelet and

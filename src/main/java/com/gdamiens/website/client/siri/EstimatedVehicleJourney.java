@@ -82,6 +82,8 @@ public class EstimatedVehicleJourney {
     private String originAimedDepartureTime;
     @JsonProperty("VehicleFeatureRef")
     private List<String> vehicleFeatureRef;
+    @JsonProperty("TrainNumbers")
+    private TrainNumbers trainNumbers;
     @JsonIgnore
     private Map<String, Object> additionalProperties = new HashMap<String, Object>();
 
@@ -303,6 +305,16 @@ public class EstimatedVehicleJourney {
     @JsonProperty("VehicleFeatureRef")
     public void setVehicleFeatureRef(List<String> vehicleFeatureRef) {
         this.vehicleFeatureRef = vehicleFeatureRef;
+    }
+
+    @JsonProperty("TrainNumbers")
+    public TrainNumbers getTrainNumbers() {
+        return trainNumbers;
+    }
+
+    @JsonProperty("TrainNumbers")
+    public void setTrainNumbers(TrainNumbers trainNumbers) {
+        this.trainNumbers = trainNumbers;
     }
 
     @JsonAnyGetter

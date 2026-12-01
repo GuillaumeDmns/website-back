@@ -1,6 +1,7 @@
 package com.gdamiens.website.controller.v2;
 
 import com.gdamiens.website.utils.ParisTime;
+import com.gdamiens.website.controller.object.v2.DepartedRide;
 import com.gdamiens.website.controller.object.v2.BikeStation;
 import com.gdamiens.website.controller.object.v2.Disruption;
 import com.gdamiens.website.controller.object.v2.JourneyPlan;
@@ -251,6 +252,15 @@ public class MobilityController {
     public List<Vehicle> getLineVehicles(@Parameter(example = "C01371") @PathVariable String lineId) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
         return vehicleService.getVehicles(lineId);
+    }
+
+    @GetMapping("/lines/{lineId}/departed")
+    @Operation(summary = "Vehicles of a line measured leaving a stop area in the last half hour, the last one first (real time, from the network snapshot only: empty without it)",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public List<DepartedRide> getLineDeparted(@Parameter(example = "C01740") @PathVariable String lineId,
+                                              @Parameter(description = "Stop area", example = "IDFM:72124") @RequestParam String from) {
+        networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
+        return vehicleService.getDeparted(lineId, from);
     }
 
     @GetMapping("/lines/{lineId}/rides")
