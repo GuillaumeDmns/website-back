@@ -6,6 +6,7 @@ import java.util.Map;
 import jakarta.annotation.Generated;
 import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -17,6 +18,15 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 })
 @Generated("jsonschema2pojo")
 public class DirectionRef {
+
+    public DirectionRef() {
+    }
+
+    /** IDFM's real time sometimes sends the text alone ({@code ""} for none) instead of {@code {"value": …}} */
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public DirectionRef(String value) {
+        this.value = value;
+    }
 
     @JsonProperty("value")
     private String value;

@@ -2,6 +2,7 @@ package com.gdamiens.website.client.siri;
 
 import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -17,6 +18,15 @@ import java.util.Map;
 })
 @Generated("jsonschema2pojo")
 public class ExpectedQuayRef {
+
+    public ExpectedQuayRef() {
+    }
+
+    /** IDFM's real time sometimes sends the text alone ({@code ""} for none) instead of {@code {"value": …}} */
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ExpectedQuayRef(String value) {
+        this.value = value;
+    }
 
     @JsonProperty("value")
     private String value;

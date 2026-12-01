@@ -1,6 +1,7 @@
 package com.gdamiens.website.client;
 
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
+import com.gdamiens.website.client.siri.IDFMResponse;
 import com.gdamiens.website.support.SiriJson;
 import com.gdamiens.website.support.SiriJson.Call;
 import com.gdamiens.website.support.SiriJson.Journey;
@@ -64,6 +65,29 @@ class PrimRealtimeClientTest {
         assertThat(PrimRealtimeClient.readJourneys(split(answer).get("C01371")))
             .extracting(journey -> journey.getDatedVehicleJourneyRef().getValue(), EstimatedVehicleJourney::getFirstOrLastJourney)
             .containsExactly(tuple("M1-1", null), tuple("M1-2", null));
+    }
+
+    @Test
+    void emptyOrBareTextTagsDoNotFailTheLine() {
+        // IDFM's new platform on 1 December 2026: "ArrivalProximityText": "" failed every journey of the line
+        String answer = SiriJson.estimatedTimetable(List.of(journey("L-1", "C01740"), journey("L-2", "C01740")))
+            .replaceFirst("\"StopPointRef\"", "\"ArrivalProximityText\":\"\",\"ArrivalPlatformName\":\"\",\"StopPointRef\"")
+            .replace("{\"value\":\"L-2\"}", "{\"value\":\"L-2\"},\"OriginRef\":\"\"")
+            .replace("\"EstimatedCall\":[{\"StopPointRef\":{\"value\":\"STIF:StopPoint:Q:3001:\"}",
+                "\"EstimatedCall\":[{\"ArrivalProximityText\":\"à l'approche\",\"DepartureStopAssignment\":\"\","
+                    + "\"StopPointRef\":{\"value\":\"STIF:StopPoint:Q:3001:\"}");
+        assertThat(answer).contains("\"ArrivalProximityText\":\"\"", "\"ArrivalProximityText\":\"à l'approche\"");
+
+        List<EstimatedVehicleJourney> journeys = PrimRealtimeClient.readJourneys(split(answer).get("C01740"));
+        assertThat(journeys).hasSize(2);
+        assertThat(journeys.get(0).getEstimatedCalls().getEstimatedCall().getFirst().getArrivalProximityText()).satisfiesAnyOf(
+            text -> assertThat(text).isNull(), text -> assertThat(text.getValue()).isEmpty());
+        assertThat(journeys.get(1).getEstimatedCalls().getEstimatedCall().getFirst().getArrivalProximityText().getValue())
+            .isEqualTo("à l'approche");
+        // Through the client's own answer reading too (one line's estimated-timetable, stop-monitoring)
+        IDFMResponse response = PrimRealtimeClient.SIRI_JSON.readValue(answer, IDFMResponse.class);
+        assertThat(response.getSiri().getServiceDelivery().getEstimatedTimetableDelivery().getFirst().getEstimatedJourneyVersionFrame()
+            .getFirst().getEstimatedVehicleJourney()).hasSize(2);
     }
 
     @Test
