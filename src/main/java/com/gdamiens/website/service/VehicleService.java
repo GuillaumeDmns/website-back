@@ -1383,6 +1383,15 @@ public class VehicleService {
                 stopAreas.put(key, stopArea);
             }
         });
+        // A quay missing from the GTFS (a train's platform: the GTFS only has the station's monomodal stop place) is
+        // where its zone is
+        journeys.forEach(journey -> calls(journey).forEach(call -> {
+            String quay = assignedQuay(call);
+            String zone = stopPointKey(call);
+            if (quay != null && !stopAreas.containsKey(quay) && zone != null && stopAreas.containsKey(zone)) {
+                stopAreas.put(quay, stopAreas.get(zone));
+            }
+        }));
         return stopAreas;
     }
 
