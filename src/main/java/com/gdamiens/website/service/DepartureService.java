@@ -125,13 +125,17 @@ public class DepartureService {
         }
     }
 
-    /** A vehicle expected at a stop area (terminating there or not) */
-    public record Arrival(Instant time, String lineId, String trainNumber, String destination) {
+    /**
+     * A vehicle expected at a stop area (terminating there or not)
+     *
+     * @param platform its arrival platform, when the real time says
+     */
+    public record Arrival(Instant time, String lineId, String trainNumber, String destination, String platform) {
     }
 
     /**
-     * Vehicles of a line expected at a stop area, from its stop-monitoring (shared with its departures), empty
-     * without real time
+     * Vehicles of a line expected at a stop area where one may get off (not a stop for boarding only, {@code
+     * noAlighting}), from its stop-monitoring (shared with its departures), empty without real time
      */
     public List<Arrival> getArrivals(String stopAreaId, String lineId) {
         List<StopCall> stopCalls;
@@ -141,10 +145,11 @@ public class DepartureService {
             stopCalls = List.of();
         }
         return stopCalls.stream()
-            .filter(call -> lineId.equals(call.lineId()) && call.arrivalTime() != null && !SiriValues.gone(call.arrivalStatus()))
+            .filter(call -> lineId.equals(call.lineId()) && call.arrivalTime() != null && !SiriValues.gone(call.arrivalStatus())
+                && !Boolean.FALSE.equals(call.alighting()))
             .map(call -> new Arrival(call.arrivalTime(), lineId,
                 Optional.ofNullable(call.vehicleJourneyName()).filter(DepartureService::isTrainNumber).orElse(null),
-                call.destination()))
+                call.destination(), call.arrivalPlatform()))
             .toList();
     }
 
