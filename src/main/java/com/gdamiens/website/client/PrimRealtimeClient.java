@@ -47,11 +47,14 @@ public class PrimRealtimeClient extends PrimClient {
      * Reads the SIRI Lite answers. Text tags ({@code DestinationName}, {@code DirectionName}, {@code DestinationDisplay}…)
      * come as a list of one {@code {"value": …}} object, or as that object alone since IDFM's new real-time platform
      * (announced for the end of October 2026): both are read as the list. Its calls already made ({@code RecordedCalls})
-     * are read; other unknown tags are kept aside by the generated classes, and an enumerated tag's unknown or empty
-     * value is read as nothing rather than failing the whole answer.
+     * are read; other unknown tags are kept aside by the generated classes. Nothing in a tag must fail the whole answer
+     * (a line's vehicles): an enumerated tag's unknown or empty value is read as nothing, an object tag given as
+     * {@code ""} too (IDFM's new platform sends {@code "ArrivalProximityText": ""}, December 2026), and a text tag given
+     * as the text alone is read as its {@code value}.
      */
     public static final JsonMapper SIRI_JSON = new JacksonJsonHttpMessageConverter().getMapper().rebuild()
         .enable(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY)
+        .enable(DeserializationFeature.ACCEPT_EMPTY_STRING_AS_NULL_OBJECT)
         .enable(EnumFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
         .build();
 
