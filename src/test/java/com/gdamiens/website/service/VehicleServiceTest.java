@@ -154,6 +154,35 @@ class VehicleServiceTest {
     }
 
     @Test
+    void theDeparturesMeasuredAtAStopComeFromTheNetworkSnapshot() {
+        // The train left N1 a minute late, three minutes ago; the other one hasn't left N1 yet
+        JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(
+            train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)),
+            train("SNCF-2", "123459", call(N1, 4), call(M, 12), call(A, 15), call(P, 19)))));
+        ObjectNode recorded = ((ObjectNode) journeys(root).get(0)).putObject("RecordedCalls").putArray("RecordedCall").addObject();
+        recorded.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:6:");
+        recorded.put("AimedDepartureTime", at(-4).toString());
+        recorded.put("ActualDepartureTime", at(-3).toString());
+        when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(TRAIN_LINE, JSON.writeValueAsBytes(journeys(root))));
+        networkFeed.read();
+
+        assertThat(service.getDeparted(TRAIN_LINE, N1.id())).singleElement().satisfies(departed -> {
+            assertThat(departed.trainNumber()).isEqualTo("123457");
+            assertThat(departed.aimedTime()).isEqualTo(at(-4));
+            assertThat(departed.leftAt()).isEqualTo(at(-3));
+            assertThat(departed.destination()).isEqualTo("Paris");
+        });
+        assertThat(service.getDeparted(TRAIN_LINE, M.id())).isEmpty();
+        verify(prim, never()).getEstimatedVehicleJourneys(anyString());
+    }
+
+    @Test
+    void withoutTheNetworkSnapshotNoDepartureIsMeasuredNorAskedForTheLineAlone() {
+        assertThat(service.getDeparted(TRAIN_LINE, N1.id())).isEmpty();
+        verify(prim, never()).getEstimatedVehicleJourneys(anyString());
+    }
+
+    @Test
     void aLineMissingFromTheNetworkSnapshotIsAskedAlone() {
         when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(METRO_LINE, networkJson()));
         networkFeed.read();

@@ -1,0 +1,27 @@
+info:
+  name: "Line departed"
+  type: http
+  seq: 30
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/v2/lines/{{lineId}}/departed?from={{stopAreaId}}"
+  params:
+    - name: "from"
+      value: "{{stopAreaId}}"
+      type: query
+      description: "Zone d'arrêt quittée"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Véhicules de la ligne que le temps réel a vus quitter la zone d'arrêt dans la dernière demi-heure, le plus récent d'abord : `leftAt` (heure de départ mesurée, `ActualDepartureTime` des arrêts déjà desservis), `aimedTime` (départ prévu), `trainNumber` (SNCF), `destination`. Uniquement depuis le snapshot réseau (estimated-timetable `LineRef=ALL`), jamais d'appel de la ligne seule : vide sans lui (machine de développement, ligne absente). L'appeler compte comme regarder les véhicules de la ligne (le snapshot continue d'être lu). 404 si la ligne est inconnue.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
