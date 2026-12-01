@@ -125,6 +125,22 @@ class StopCallTest {
     }
 
     @Test
+    void readsTheArrivalPlatformAndWhetherOneMayGetOff() {
+        String answer = SiriJson.stopMonitoring(List.of(new SiriJson.Visit("C01740", "Paris Saint-Lazare", Instant.parse("2026-12-01T22:00:00Z"),
+                null, "C", null, null, "Bécon les Bruyères")))
+            .replace("\"ArrivalPlatformName\"", "\"ArrivalBoardingActivity\":\"noAlighting\",\"DeparturePlatformName\":{\"value\":\"D\"},"
+                + "\"ArrivalPlatformName\"");
+        StopCall call = StopCall.from(PrimRealtimeClient.SIRI_JSON.readValue(answer, IDFMResponse.class)
+            .getSiri().getServiceDelivery().getStopMonitoringDelivery().getFirst().getMonitoredStopVisit().getFirst());
+
+        assertThat(call.platform()).isEqualTo("D");
+        assertThat(call.arrivalPlatform()).isEqualTo("C");
+        assertThat(call.alighting()).isFalse();
+        assertThat(StopCall.alighting("alighting")).isTrue();
+        assertThat(StopCall.alighting("")).isNull();
+    }
+
+    @Test
     void readsTheStatusesWhateverTheirSpellingAndTheDeparturePlatformFirst() {
         String answer = SiriJson.stopMonitoring(List.of(new SiriJson.Visit("C01742", "Marne-la-Vallée", Instant.parse("2026-10-10T08:00:00Z"),
                 null, "2", null, null, "Châtelet-Les Halles")))

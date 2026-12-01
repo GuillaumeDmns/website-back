@@ -318,7 +318,7 @@ public class RideService {
         Duration delay = Duration.between(aimed, departure.time());
         List<JourneyStop> stops = same == null ? null : same.shiftedStops(delay);
         if (arrival != null) {
-            return Optional.of(new Ride(shown, destination, arrival.time(), "realtime", stops));
+            return Optional.of(new Ride(shown, destination, arrival.time(), "realtime", stops, arrival.platform()));
         }
         if (same != null) {
             return Optional.of(new Ride(shown, destination, same.arrival().plus(delay), "scheduled", stops));

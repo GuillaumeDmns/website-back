@@ -48,11 +48,15 @@ import java.util.stream.Stream;
  *                           ending its trip here), true when they may, null when not said
  * @param trainLength        {@code short} or {@code long} train ({@code VehicleFeatureRef}), null when not said
  * @param note               note about this stop ({@code CallNote}), null without
+ * @param arrivalPlatform    arrival platform, else departure platform; null when unknown
+ * @param alighting          false when no one may get off ({@code ArrivalBoardingActivity} {@code noAlighting}: the
+ *                           vehicle's first stop, a stop for boarding only), true when they may, null when not said
  */
 public record StopCall(String lineId, String destination, Instant aimedDeparture, Instant expectedDeparture,
                        Instant aimedArrival, Instant expectedArrival, String departureStatus, String arrivalStatus,
                        String platform, Boolean vehicleAtStop, String vehicleJourneyName, String journeyNote, String stopName,
-                       String quayId, Boolean boarding, String trainLength, String note) {
+                       String quayId, Boolean boarding, String trainLength, String note, String arrivalPlatform,
+                       Boolean alighting) {
 
     /** Expected departure, else arrival, else the aimed ones; null without any time */
     public Instant departureTime() {
@@ -106,7 +110,20 @@ public record StopCall(String lineId, String destination, Instant aimedDeparture
             quayId(call, visit),
             boarding(monitoredCall.map(MonitoredCall::getDepartureBoardingActivity).orElse(null)),
             SiriValues.trainLength(journey.getVehicleFeatureRef()),
-            note(monitoredCall.map(MonitoredCall::getCallNote).orElse(null)));
+            note(monitoredCall.map(MonitoredCall::getCallNote).orElse(null)),
+            SiriValues.platform(
+                monitoredCall.map(MonitoredCall::getArrivalPlatformName).map(ArrivalPlatformName::getValue).orElse(null),
+                monitoredCall.map(MonitoredCall::getDeparturePlatformName).map(DeparturePlatformName::getValue).orElse(null)),
+            alighting(monitoredCall.map(MonitoredCall::getArrivalBoardingActivity).orElse(null)));
+    }
+
+    /** {@code noAlighting} → false, {@code alighting} → true, else null */
+    static Boolean alighting(String activity) {
+        String value = StringUtils.trimToEmpty(activity);
+        if (value.equalsIgnoreCase("noAlighting")) {
+            return false;
+        }
+        return value.equalsIgnoreCase("alighting") ? true : null;
     }
 
     /** The quay the vehicle leaves from, else arrives at, else the one monitored */

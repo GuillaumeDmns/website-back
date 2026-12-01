@@ -16,7 +16,13 @@ import java.util.List;
  * @param stops         where it stops from the boarding stop area to the alighting one, both included, from its
  *                      scheduled trip (times shifted by its delay): a direct train skips some; null when its trip is
  *                      not known
+ * @param arrivalPlatform platform it arrives at at the alighting stop area, when its real time there says
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record Ride(Departure departure, String destination, Instant arrivalAt, String arrivalSource, List<JourneyStop> stops) {
+public record Ride(Departure departure, String destination, Instant arrivalAt, String arrivalSource, List<JourneyStop> stops,
+                   String arrivalPlatform) {
+
+    public Ride(Departure departure, String destination, Instant arrivalAt, String arrivalSource, List<JourneyStop> stops) {
+        this(departure, destination, arrivalAt, arrivalSource, stops, null);
+    }
 }

@@ -1,10 +1,12 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.client.StopCall;
 import com.gdamiens.website.controller.object.v2.Departure;
 import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.StopAreaSummary;
 import com.gdamiens.website.model.TransportMode;
+import com.gdamiens.website.repository.NetworkRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -14,6 +16,9 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class DepartureServiceTest {
 
@@ -56,7 +61,7 @@ class DepartureServiceTest {
     void aReplacementBusHasNoPlatform() {
         // Its real time names the station it stands for (Place de Belgique / Bécon les Bruyères, 26 November 2026)
         StopCall call = new StopCall("C01847", "Paris Saint-Lazare", null, Instant.parse("2026-11-26T00:15:00Z"), null, null,
-            "onTime", null, "BECON LES BRUYERES", false, null, null, "Place de Belgique / Bécon les Bruyères", "IDFM:8082", null, null, null);
+            "onTime", null, "BECON LES BRUYERES", false, null, null, "Place de Belgique / Bécon les Bruyères", "IDFM:8082", null, null, null, null, null);
         LineSummary bus = new LineSummary("C01847", "L", "Remplacement Transilien L", TransportMode.BUS, "D282BE", "FFFFFF", true);
         LineSummary train = new LineSummary("C01740", "L", "L", TransportMode.TRANSILIEN, "D282BE", "FFFFFF");
 
@@ -104,7 +109,7 @@ class DepartureServiceTest {
     @Test
     void aDepartureCarriesTheTrainLengthAndTheNote() {
         StopCall call = new StopCall("C01740", "Paris Saint-Lazare", null, SEVEN_PM, null, null, "onTime", null, "2", false, null, null,
-            "Saint-Cloud", "IDFM:1", true, "short", "Arrêt reporté");
+            "Saint-Cloud", "IDFM:1", true, "short", "Arrêt reporté", null, null);
 
         Departure departure = DepartureService.toDeparture(call, null);
 
@@ -112,14 +117,34 @@ class DepartureServiceTest {
         assertThat(departure.note()).isEqualTo("Arrêt reporté");
     }
 
+    @Test
+    void aVehicleNobodyMayGetOffIsNoArrival() {
+        PrimRealtimeClient prim = mock(PrimRealtimeClient.class);
+        DepartureService service = new DepartureService(mock(NetworkService.class), mock(NetworkRepository.class), prim,
+            mock(TrafficService.class));
+        when(prim.getStopCalls("IDFM:72124")).thenReturn(List.of(
+            arriving("134706", "C", null),
+            arriving("134708", "C", false),
+            arriving("134710", "A", true)));
+
+        assertThat(service.getArrivals("IDFM:72124", "C01740"))
+            .extracting(DepartureService.Arrival::trainNumber, DepartureService.Arrival::platform)
+            .containsExactly(tuple("134706", "C"), tuple("134710", "A"));
+    }
+
+    private static StopCall arriving(String train, String platform, Boolean alighting) {
+        return new StopCall("C01740", "Paris Saint-Lazare", null, SEVEN_PM, null, SEVEN_PM, null, null, platform, false, train, null,
+            "Bécon les Bruyères", null, null, null, null, platform, alighting);
+    }
+
     private static StopCall withStatus(String status, boolean atStop) {
         return new StopCall("C01740", "Paris Saint-Lazare", null, SEVEN_PM, null, null, status, null, null, atStop, null, null, "S", null,
-            null, null, null);
+            null, null, null, null, null);
     }
 
     private static StopCall passage(String destination, Boolean boarding) {
         return new StopCall("C01736", destination, null, SEVEN_PM, null, null, null, null, null, false, null, null, "Plaisir - Grignon",
-            null, boarding, null, null);
+            null, boarding, null, null, null, null);
     }
 
     private static Departure departure(Instant time, String status, Boolean atStop) {
@@ -130,7 +155,7 @@ class DepartureServiceTest {
 
     private static StopCall call(String line, String destination, String stop, int minutes, int seconds, String train) {
         Instant time = SEVEN_PM.plusSeconds(minutes * 60L + seconds);
-        return new StopCall(line, destination, null, time, null, null, "onTime", null, null, false, null, train, stop, null, null, null, null);
+        return new StopCall(line, destination, null, time, null, null, "onTime", null, null, false, null, train, stop, null, null, null, null, null, null);
     }
 
     @Test

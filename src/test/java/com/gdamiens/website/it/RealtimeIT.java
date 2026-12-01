@@ -267,6 +267,8 @@ class RealtimeIT extends IntegrationTest {
         // Same train in the stop-monitoring of Gare de Lyon, 3 min later (the two stops' answers may be cached from
         // stubs made a second apart by earlier tests)
         assertThat(first.path("arrivalSource").asString()).isEqualTo("realtime");
+        // Its platform there, from the same real time
+        assertThat(first.path("arrivalPlatform").asString()).isEqualTo("A");
         assertThat(Duration.between(Instant.parse(first.path("departure").path("time").asString()), Instant.parse(first.path("arrivalAt").asString())).toSeconds())
             .isBetween(178L, 182L);
         // Not in the schedule: where it stops is not known
