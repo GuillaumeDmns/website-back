@@ -6,7 +6,13 @@ import com.gdamiens.website.controller.object.v2.Disruption;
 import com.gdamiens.website.controller.object.v2.Disruption.Category;
 import com.gdamiens.website.controller.object.v2.Disruption.Section;
 import com.gdamiens.website.controller.object.v2.Disruption.Severity;
+import com.gdamiens.website.controller.object.v2.LineBranch;
+import com.gdamiens.website.controller.object.v2.LineDetail;
+import com.gdamiens.website.controller.object.v2.LineDirection;
+import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.StopAreaDetail;
+import com.gdamiens.website.controller.object.v2.StopRef;
+import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.support.Fixtures;
 import org.junit.jupiter.api.Test;
@@ -15,6 +21,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -39,7 +46,58 @@ class TrafficServiceTest {
         public Map<String, String> names(Collection<String> stopAreaIds) {
             return Map.of("IDFM:70001", "Châtelet");
         }
+
+        @Override
+        public Optional<Set<String>> between(String lineId, String fromId, String toId) {
+            return Optional.empty();
+        }
     };
+
+    /** A RER A of 5 stations in a row (W, V, F, X, Y), its quays the stations' numbers */
+    private static final LineDetail RER_A = new LineDetail(new LineSummary("C01742", "A", "A", TransportMode.RER, "E2231A", "FFFFFF"),
+        List.of(new LineDirection(0, List.of(new LineBranch("Y", 10, List.of(station(1), station(2), station(3), station(4), station(5)),
+            List.of())))));
+
+    private static StopRef station(int n) {
+        return new StopRef("IDFM:7000" + n, "S" + n, 48.8, 2.3);
+    }
+
+    private static final TrafficService.StopLookup RER_A_STOPS = new TrafficService.StopLookup() {
+        @Override
+        public Map<String, String> stopAreasOfQuays(Collection<String> quayIds) {
+            Map<String, String> stopAreas = new java.util.HashMap<>();
+            quayIds.forEach(quay -> stopAreas.put(quay, "IDFM:7000" + quay.substring(quay.length() - 1)));
+            return stopAreas;
+        }
+
+        @Override
+        public Map<String, String> names(Collection<String> stopAreaIds) {
+            return Map.of();
+        }
+
+        @Override
+        public Optional<Set<String>> between(String lineId, String fromId, String toId) {
+            return TrafficService.stopsBetween(RER_A, fromId, toId);
+        }
+    };
+
+    /** A blocking disruption of the RER A citing its 5 stations, cut [from] → [to] (none: no section) */
+    private static tools.jackson.databind.JsonNode rerACut(String... sections) {
+        StringBuilder json = new StringBuilder("{\"disruptions\":[{\"id\":\"cut\",\"applicationPeriods\":[{\"begin\":\"20200101T000000\","
+            + "\"end\":\"20991231T235959\"}],\"lastUpdate\":\"20261202T174538\",\"cause\":\"PERTURBATION\",\"severity\":\"BLOQUANTE\","
+            + "\"title\":\"RER A : interruptions et perturbations\",\"message\":\"Interrompu\",\"impactedSections\":[");
+        for (int k = 0; k < sections.length; k += 2) {
+            json.append(k == 0 ? "" : ",").append("{\"lineId\":\"line:IDFM:C01742\",\"from\":{\"type\":\"stop_area\",\"id\":\"stop_area:")
+                .append(sections[k]).append("\"},\"to\":{\"type\":\"stop_area\",\"id\":\"stop_area:").append(sections[k + 1]).append("\"}}");
+        }
+        json.append("]}],\"lines\":[{\"id\":\"line:IDFM:C01742\",\"impactedObjects\":[{\"type\":\"line\",\"id\":\"line:IDFM:C01742\","
+            + "\"disruptionIds\":[\"cut\"]}");
+        for (int n = 1; n <= 5; n++) {
+            json.append(",{\"type\":\"stop_point\",\"id\":\"stop_point:IDFM:monomodalStopPlace:4300").append(n)
+                .append("\",\"disruptionIds\":[\"cut\"]}");
+        }
+        return tools.jackson.databind.json.JsonMapper.builder().build().readTree(json.append("]}]}").toString());
+    }
 
     private final TrafficService.Snapshot snapshot = TrafficService.parse(Fixtures.json("prim/disruptions_bulk.json"), STOPS, NOW);
 
@@ -100,6 +158,26 @@ class TrafficServiceTest {
             assertThat(closed.lineIds()).isEmpty();
         });
         assertThat(snapshot.forLine("C02000")).extracting(Disruption::id).doesNotContain("chatelet-bus-stop-closed");
+    }
+
+    @Test
+    void aLineCutOnASectionOnlyClosesTheStationsInsideIt() {
+        // As the RER A on 2 December 2026: cut between Vincennes and Val de Fontenay, next to each other, its 46 stations
+        // cited as "very disrupted": none closed
+        assertThat(TrafficService.parse(rerACut("IDFM:70002", "IDFM:70003"), RER_A_STOPS, NOW).closedStops()).isEmpty();
+        // Cut from the 2nd to the 5th station (either way round): the 3rd and the 4th
+        assertThat(TrafficService.parse(rerACut("IDFM:70005", "IDFM:70002"), RER_A_STOPS, NOW).closedStops())
+            .containsExactly(Map.entry("C01742", Set.of("IDFM:70003", "IDFM:70004")));
+        // A section the branches can't place: every station cited, as without sections
+        assertThat(TrafficService.parse(rerACut("IDFM:70002", "IDFM:79999"), RER_A_STOPS, NOW).closedStops().get("C01742")).hasSize(5);
+        assertThat(TrafficService.parse(rerACut(), RER_A_STOPS, NOW).closedStops().get("C01742")).hasSize(5);
+    }
+
+    @Test
+    void stopsBetweenTwoStationsOfABranch() {
+        assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70001", "IDFM:70004")).contains(Set.of("IDFM:70002", "IDFM:70003"));
+        assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70003", "IDFM:70003")).contains(Set.of("IDFM:70003"));
+        assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70003", "IDFM:79999")).isEmpty();
     }
 
     @Test

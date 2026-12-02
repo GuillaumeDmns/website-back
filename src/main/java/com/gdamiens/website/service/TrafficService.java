@@ -5,6 +5,10 @@ import com.gdamiens.website.client.ElevatorClient;
 import com.gdamiens.website.controller.object.v2.Disruption;
 import com.gdamiens.website.controller.object.v2.Disruption.Category;
 import com.gdamiens.website.controller.object.v2.Disruption.Section;
+import com.gdamiens.website.controller.object.v2.LineBranch;
+import com.gdamiens.website.controller.object.v2.LineDetail;
+import com.gdamiens.website.controller.object.v2.LineDirection;
+import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.controller.object.v2.Disruption.Severity;
 import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.LineTraffic;
@@ -106,6 +110,11 @@ public class TrafficService {
                 Map<String, String> names = new HashMap<>();
                 networkRepository.findStopAreas(stopAreaIds).forEach((id, row) -> names.put(id, row.name()));
                 return names;
+            }
+
+            @Override
+            public Optional<Set<String>> between(String lineId, String fromId, String toId) {
+                return networkService.getLineDetail(lineId).flatMap(detail -> stopsBetween(detail, fromId, toId));
             }
         };
         this.traffic = new Refreshed<>("traffic", TRAFFIC_MAX_AGE, () -> {
@@ -244,6 +253,57 @@ public class TrafficService {
 
         /** Stop area → GTFS name */
         Map<String, String> names(Collection<String> stopAreaIds);
+
+        /**
+         * Stop areas of the line strictly between two of its stop areas on a branch that has both (that stop area
+         * alone when they are the same); empty when the line has no branch with both
+         */
+        Optional<Set<String>> between(String lineId, String fromId, String toId);
+    }
+
+    /** See {@link StopLookup#between} */
+    static Optional<Set<String>> stopsBetween(LineDetail detail, String fromId, String toId) {
+        if (fromId == null || toId == null) {
+            return Optional.empty();
+        }
+        if (fromId.equals(toId)) {
+            return Optional.of(Set.of(fromId));
+        }
+        Set<String> between = new HashSet<>();
+        boolean found = false;
+        for (LineDirection direction : detail.directions()) {
+            for (LineBranch branch : direction.branches()) {
+                List<String> ids = branch.stops().stream().map(StopRef::id).toList();
+                int from = ids.indexOf(fromId);
+                int to = ids.indexOf(toId);
+                if (from >= 0 && to >= 0) {
+                    found = true;
+                    between.addAll(ids.subList(Math.min(from, to) + 1, Math.max(from, to)));
+                }
+            }
+        }
+        return found ? Optional.of(between) : Optional.empty();
+    }
+
+    /**
+     * Stop areas strictly inside the disruption's sections of the line; null when it has none for the line, or one the
+     * line's branches can't place (then every stop it cites counts)
+     */
+    private static Set<String> within(Disruption disruption, String lineId, StopLookup stops) {
+        List<Section> sections = Optional.ofNullable(disruption.sections()).orElse(List.of()).stream()
+            .filter(section -> lineId.equals(section.lineId())).toList();
+        if (sections.isEmpty()) {
+            return null;
+        }
+        Set<String> within = new HashSet<>();
+        for (Section section : sections) {
+            Optional<Set<String>> between = stops.between(lineId, section.fromId(), section.toId());
+            if (between.isEmpty()) {
+                return null;
+            }
+            within.addAll(between.get());
+        }
+        return within;
     }
 
     /** Disruptions of a {@code disruptions_bulk} answer, per line and per stop area */
@@ -302,7 +362,12 @@ public class TrafficService {
                     lineStopDisruptions.computeIfAbsent(lineId, k -> new ArrayList<>()).add(disruption);
                 }
                 if (disruption.active() && disruption.severity() == Severity.BLOCKING) {
+                    // With sections where the line is cut, only its stops inside them: IDFM cites every stop of a line
+                    // traffic is "very disrupted" on as well (the RER A on 2 December 2026, cut between Vincennes and Val
+                    // de Fontenay, citing its 46 stations)
+                    Set<String> within = within(disruption, lineId, stops);
                     quayIds.stream().map(quayStopAreas::get).filter(Objects::nonNull)
+                        .filter(stopAreaId -> within == null || within.contains(stopAreaId))
                         .forEach(stopAreaId -> closedStops.computeIfAbsent(lineId, k -> new HashSet<>()).add(stopAreaId));
                 }
             });
