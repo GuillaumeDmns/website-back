@@ -10,9 +10,11 @@ import com.gdamiens.website.controller.object.v2.LineBranch;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LineDirection;
 import com.gdamiens.website.controller.object.v2.LineSummary;
+import com.gdamiens.website.controller.object.v2.PastCall;
 import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.controller.object.v2.Vehicle;
 import com.gdamiens.website.controller.object.v2.VehicleCall;
+import com.gdamiens.website.controller.object.v2.VehicleRun;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.repository.NetworkRepository.ScheduledCallRow;
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
@@ -357,6 +360,113 @@ class VehicleServiceTest {
 
         assertThat(vehicle.id()).isEqualTo("SNCF:VehicleJourney::5b9bc12f:LOC");
         assertThat(vehicle.toStopId()).isEqualTo(A.id());
+    }
+
+    @Test
+    void aDeparturesTrainIsFoundByItsNumberWithTheStationsItServedAsMeasured() {
+        // As on line L on 2 December 2026: the calls already made come with their measured times and platforms, their
+        // zone only, and an Order that doesn't follow the next calls' (not used); the other train has another number
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        feed(train("SNCF-1", "123457", call(M, 2, 3), call(A, 5, 6), call(P, 9, 10)), journey -> {
+            ArrayNode recorded = journey.putObject("RecordedCalls").putArray("RecordedCall");
+            ObjectNode n2 = recorded.addObject();
+            n2.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:7:");
+            n2.put("Order", 9);
+            n2.put("AimedArrivalTime", at(-3).toString());
+            n2.put("ActualArrivalTime", at(-2).toString());
+            n2.put("AimedDepartureTime", at(-2).toString());
+            n2.put("ActualDepartureTime", at(-1).toString());
+            n2.putObject("DeparturePlatformName").put("value", "2");
+            ObjectNode n1 = recorded.addObject();
+            n1.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:6:");
+            n1.put("Order", 5);
+            n1.put("AimedDepartureTime", at(-6).toString());
+            n1.put("ActualDepartureTime", at(-6).toString());
+            // A stop it didn't make
+            ObjectNode skipped = recorded.addObject();
+            skipped.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:1:");
+            skipped.put("AimedDepartureTime", at(-8).toString());
+            skipped.put("DepartureStatus", "cancelled");
+        });
+
+        VehicleRun run = service.getRun(TRAIN_LINE, null, M.id(), "123457", at(2)).orElseThrow();
+
+        assertThat(run.id()).isEqualTo("SNCF-1");
+        assertThat(run.trainNumber()).isEqualTo("123457");
+        assertThat(run.destination()).isEqualTo("Paris");
+        assertThat(run.past()).extracting(PastCall::stopName).containsExactly("N1", "N2");
+        assertThat(run.past().get(1)).satisfies(n2 -> {
+            assertThat(n2.measured()).isTrue();
+            assertThat(n2.arrival()).isEqualTo(at(-2));
+            assertThat(n2.departure()).isEqualTo(at(-1));
+            assertThat(n2.delaySeconds()).isEqualTo(60);
+            assertThat(n2.platform()).isEqualTo("2");
+        });
+        assertThat(run.past().getFirst().delaySeconds()).isZero();
+        assertThat(run.next()).extracting(VehicleCall::stopName).containsExactly("M", "A", "Paris");
+        assertThat(run.vehicle()).isNotNull();
+        assertThat(run.vehicle().fromStopId()).isEqualTo(N2.id());
+        assertThat(service.getRun(TRAIN_LINE, null, M.id(), "999999", at(2))).isEmpty();
+        // Read from the line's vehicles' load: no request of its own
+        verify(prim).getEstimatedVehicleJourneys(TRAIN_LINE);
+    }
+
+    @Test
+    void aDepartureWithoutNumberIsTheJourneyScheduledThenAtTheStop() {
+        // RATP-like: no train number, no calls already made; the call at M scheduled in 3 min (expected in 4)
+        feed(train("RATP-1", null, call(M, 3, 4), call(A, 6, 7), call(P, 10, 11)));
+
+        VehicleRun run = service.getRun(TRAIN_LINE, null, M.id(), null, at(3)).orElseThrow();
+
+        assertThat(run.id()).isEqualTo("RATP-1");
+        assertThat(run.past()).isEmpty();
+        assertThat(run.next()).extracting(VehicleCall::stopName).containsExactly("M", "A", "Paris");
+        // Scheduled at another time, or not at that stop
+        assertThat(service.getRun(TRAIN_LINE, null, M.id(), null, at(6))).isEmpty();
+        assertThat(service.getRun(TRAIN_LINE, null, N1.id(), null, at(3))).isEmpty();
+    }
+
+    @Test
+    void aVehicleOfTheLineGivesItsJourneyAndItsNextCallsGoneByAreServed() {
+        // The call at M expected a minute ago, not recorded yet: passed as far as its times say
+        trip("T-N", "123457", N1, -6, N2, -2, M, -1, A, 5, P, 9);
+        feed(train("SNCF-1", "123457", call(M, -1), call(A, 5), call(P, 9)));
+
+        VehicleRun run = service.getRun(TRAIN_LINE, "SNCF-1", null, null, null).orElseThrow();
+
+        assertThat(run.past()).singleElement().satisfies(m -> {
+            assertThat(m.stopName()).isEqualTo("M");
+            assertThat(m.measured()).isFalse();
+            assertThat(m.arrival()).isEqualTo(at(-1));
+        });
+        assertThat(run.next()).extracting(VehicleCall::stopName).containsExactly("A", "Paris");
+        assertThat(service.getRun(TRAIN_LINE, "SNCF-2", null, null, null)).isEmpty();
+    }
+
+    @Test
+    void aJourneyGivenByTwoProducersIsTheOneFollowed() {
+        JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(
+            train("SNCF_MAGENTA_PRD:VehicleJourney::5b9bc12f:LOC", "123457", call(N2, -2), call(M, 2), call(A, 5), call(P, 9)),
+            train("SNCF:VehicleJourney::5b9bc12f:LOC", "123457", call(A, 5), call(P, 9)))));
+        ((ObjectNode) journeys(root).get(0)).put("RecordedAtTime", at(-600).toString());
+        ((ObjectNode) journeys(root).get(1)).put("RecordedAtTime", at(-1).toString());
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(parse(root));
+
+        VehicleRun run = service.getRun(TRAIN_LINE, null, A.id(), "123457", at(5)).orElseThrow();
+
+        assertThat(run.id()).isEqualTo("SNCF:VehicleJourney::5b9bc12f:LOC");
+        assertThat(run.next()).extracting(VehicleCall::stopName).containsExactly("A", "Paris");
+    }
+
+    @Test
+    void aJourneyIsReadFromTheNetworkSnapshot() {
+        when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(TRAIN_LINE, networkJson(train("SNCF-1", "123457", call(M, 2), call(A, 5),
+            call(P, 9)))));
+        networkFeed.read();
+
+        assertThat(service.getRun(TRAIN_LINE, null, M.id(), "123457", null)).hasValueSatisfying(run ->
+            assertThat(run.id()).isEqualTo("SNCF-1"));
+        verify(prim, never()).getEstimatedVehicleJourneys(anyString());
     }
 
     @Test

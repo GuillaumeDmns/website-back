@@ -9,7 +9,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 
-/** A call already made by a vehicle journey; other tags (statuses, platforms) are kept as additional properties */
+/** A call already made by a vehicle journey; other tags are kept as additional properties */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonPropertyOrder({
     "StopPointRef",
@@ -18,7 +18,12 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
     "ActualArrivalTime",
     "AimedDepartureTime",
     "ExpectedDepartureTime",
-    "ActualDepartureTime"
+    "ActualDepartureTime",
+    "ExpectedArrivalTime",
+    "ArrivalStatus",
+    "DepartureStatus",
+    "ArrivalPlatformName",
+    "DeparturePlatformName"
 })
 public class RecordedCall {
 
@@ -36,6 +41,16 @@ public class RecordedCall {
     private String expectedDepartureTime;
     @JsonProperty("ActualDepartureTime")
     private String actualDepartureTime;
+    @JsonProperty("ExpectedArrivalTime")
+    private String expectedArrivalTime;
+    @JsonProperty("ArrivalStatus")
+    private String arrivalStatus;
+    @JsonProperty("DepartureStatus")
+    private String departureStatus;
+    @JsonProperty("ArrivalPlatformName")
+    private ArrivalPlatformName arrivalPlatformName;
+    @JsonProperty("DeparturePlatformName")
+    private DeparturePlatformName departurePlatformName;
     @JsonIgnore
     private Map<String, Object> additionalProperties = new HashMap<String, Object>();
 
@@ -107,6 +122,56 @@ public class RecordedCall {
     @JsonProperty("ActualDepartureTime")
     public void setActualDepartureTime(String actualDepartureTime) {
         this.actualDepartureTime = actualDepartureTime;
+    }
+
+    @JsonProperty("ExpectedArrivalTime")
+    public String getExpectedArrivalTime() {
+        return expectedArrivalTime;
+    }
+
+    @JsonProperty("ExpectedArrivalTime")
+    public void setExpectedArrivalTime(String expectedArrivalTime) {
+        this.expectedArrivalTime = expectedArrivalTime;
+    }
+
+    @JsonProperty("ArrivalStatus")
+    public String getArrivalStatus() {
+        return arrivalStatus;
+    }
+
+    @JsonProperty("ArrivalStatus")
+    public void setArrivalStatus(String arrivalStatus) {
+        this.arrivalStatus = arrivalStatus;
+    }
+
+    @JsonProperty("DepartureStatus")
+    public String getDepartureStatus() {
+        return departureStatus;
+    }
+
+    @JsonProperty("DepartureStatus")
+    public void setDepartureStatus(String departureStatus) {
+        this.departureStatus = departureStatus;
+    }
+
+    @JsonProperty("ArrivalPlatformName")
+    public ArrivalPlatformName getArrivalPlatformName() {
+        return arrivalPlatformName;
+    }
+
+    @JsonProperty("ArrivalPlatformName")
+    public void setArrivalPlatformName(ArrivalPlatformName arrivalPlatformName) {
+        this.arrivalPlatformName = arrivalPlatformName;
+    }
+
+    @JsonProperty("DeparturePlatformName")
+    public DeparturePlatformName getDeparturePlatformName() {
+        return departurePlatformName;
+    }
+
+    @JsonProperty("DeparturePlatformName")
+    public void setDeparturePlatformName(DeparturePlatformName departurePlatformName) {
+        this.departurePlatformName = departurePlatformName;
     }
 
     @JsonAnyGetter

@@ -5,9 +5,11 @@ import com.gdamiens.website.controller.object.v2.DepartedRide;
 import com.gdamiens.website.controller.object.v2.LineBranch;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LineDirection;
+import com.gdamiens.website.controller.object.v2.PastCall;
 import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.controller.object.v2.Vehicle;
 import com.gdamiens.website.controller.object.v2.VehicleCall;
+import com.gdamiens.website.controller.object.v2.VehicleRun;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.exceptions.QuotaExceededException;
 import com.gdamiens.website.client.SiriValues;
@@ -47,6 +49,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -172,6 +175,9 @@ public class VehicleService {
      */
     private final Map<String, String> zoneStopAreas = new ConcurrentHashMap<>();
 
+    /** Journeys of each line's own estimated-timetable, as last loaded for its vehicles (not the network snapshot's) */
+    private final Map<String, List<EstimatedVehicleJourney>> lastLineJourneys = new ConcurrentHashMap<>();
+
     /** Journeys of each line's last load that have been seen with several calls (see {@link #withoutTerminusSlots}) */
     private final Map<String, Seen> withCalls = new ConcurrentHashMap<>();
 
@@ -233,12 +239,163 @@ public class VehicleService {
                 NetworkVehicleFeed.Line line = network.get();
                 return networkCache.get(new NetworkKey(lineId, line.at()), key -> load(lineId, line::journeys, "network"));
             }
-            return cache.get(lineId, id -> load(id, () -> primRealtimeClient.getEstimatedVehicleJourneys(id), "line"),
-                pacing.interval(lineId));
+            return cache.get(lineId, id -> load(id, () -> lineJourneys(id), "line"), pacing.interval(lineId));
         } catch (QuotaExceededException e) {
             // The guests' share is used up: no vehicles for this caller, not cached so that accounts keep them
             return List.of();
         }
+    }
+
+    /** The line's own estimated-timetable, kept as it came for {@link #getRun} */
+    private List<EstimatedVehicleJourney> lineJourneys(String lineId) {
+        List<EstimatedVehicleJourney> journeys = primRealtimeClient.getEstimatedVehicleJourneys(lineId);
+        lastLineJourneys.put(lineId, journeys);
+        return journeys;
+    }
+
+    /**
+     * A journey of the line, whole: the stops it served with their measured times (its calls already made, {@code
+     * RecordedCalls}), then its next ones, and where it is. Found by its ref ([vehicleId], the id of a vehicle of
+     * {@link #getVehicles}), else by its train number, else (no number) by its scheduled time at [stopAreaId] ([aimed],
+     * within {@link #SAME_RUN}): a departure of a stop's board. Read from what the line's vehicles are placed from (network
+     * snapshot, else the line's own estimated-timetable as paced and cached for its vehicles): never a request of its
+     * own.
+     */
+    public Optional<VehicleRun> getRun(String lineId, String vehicleId, String stopAreaId, String trainNumber, Instant aimed) {
+        Optional<LineDetail> detail = networkService.getLineDetail(lineId);
+        if (detail.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Vehicle> vehicles = getVehicles(lineId);
+        List<EstimatedVehicleJourney> journeys = withoutCopies(networkFeed.line(lineId).map(NetworkVehicleFeed.Line::journeys)
+            .orElseGet(() -> lastLineJourneys.getOrDefault(lineId, List.of())));
+        if (journeys.isEmpty()) {
+            return Optional.empty();
+        }
+        Map<String, String> stopAreas = stopAreas(journeys);
+        Instant now = Instant.now();
+        Vehicle asked = vehicleId == null ? null : vehicles.stream().filter(v -> v.id().equals(vehicleId)).findFirst().orElse(null);
+        EstimatedVehicleJourney journey = null;
+        if (vehicleId != null) {
+            // Its ref, else the same scheduled start and destination (a vehicle keeps its id when its journey's ref changes)
+            journey = journeys.stream().filter(j -> vehicleId.equals(ref(j))).findFirst()
+                .or(() -> asked == null || asked.journeyKey() == null ? Optional.empty() : journeys.stream()
+                    .filter(j -> asked.journeyKey().equals(toRun(j, stopAreas, now).journeyKey())).findFirst())
+                .orElse(null);
+        } else if (StringUtils.isNotBlank(trainNumber)) {
+            // The same number may come back on another day's journey: the one at the stop about when asked
+            journey = journeys.stream().filter(j -> names(j).contains(trainNumber))
+                .min(Comparator.comparing(j -> aimedGap(j, stopAreaId, aimed, stopAreas))).orElse(null);
+        } else if (stopAreaId != null && aimed != null) {
+            // Without number (RATP): scheduled at the stop then, the closest; a number not found is no other journey
+            journey = journeys.stream().filter(j -> aimedGap(j, stopAreaId, aimed, stopAreas).compareTo(SAME_RUN) <= 0)
+                .min(Comparator.comparing(j -> aimedGap(j, stopAreaId, aimed, stopAreas))).orElse(null);
+        }
+        if (journey == null) {
+            return Optional.empty();
+        }
+        return Optional.of(run(journey, detail.get(), vehicles, stopAreas, now));
+    }
+
+    /** Off the scheduled time asked for a departure, at most this to be the same journey (without a train number) */
+    private static final Duration SAME_RUN = Duration.ofSeconds(90);
+
+    private VehicleRun run(EstimatedVehicleJourney journey, LineDetail detail, List<Vehicle> vehicles, Map<String, String> stopAreas,
+                           Instant now) {
+        Map<String, String> names = new HashMap<>();
+        detail.directions().forEach(direction -> direction.branches()
+            .forEach(branch -> branch.stops().forEach(stop -> names.putIfAbsent(stop.id(), stop.name()))));
+        Run run = toRun(journey, stopAreas, now);
+        List<PastCall> past = new ArrayList<>();
+        for (RecordedCall call : recordedCalls(journey)) {
+            String stopAreaId = stopArea(quayId(call), stopAreas);
+            if (stopAreaId == null || !names.containsKey(stopAreaId) || gone(call.getArrivalStatus(), call.getDepartureStatus())) {
+                continue;
+            }
+            Instant actualArrival = parse(call.getActualArrivalTime());
+            Instant actualDeparture = parse(call.getActualDepartureTime());
+            boolean measured = actualArrival != null || actualDeparture != null;
+            past.add(pastCall(stopAreaId, names.get(stopAreaId),
+                measured ? actualArrival : parse(call.getExpectedArrivalTime()),
+                measured ? actualDeparture : parse(call.getExpectedDepartureTime()),
+                parse(call.getAimedArrivalTime()), parse(call.getAimedDepartureTime()), measured,
+                SiriValues.platform(Optional.ofNullable(call.getArrivalPlatformName()).map(ArrivalPlatformName::getValue).orElse(null),
+                    Optional.ofNullable(call.getDeparturePlatformName()).map(DeparturePlatformName::getValue).orElse(null))));
+        }
+        // The calls still to make whose times are gone without being recorded yet: passed as far as they say
+        Set<String> recorded = past.stream().map(PastCall::stopId).collect(Collectors.toSet());
+        for (EstimatedCall call : calls(journey)) {
+            String stopAreaId = stopArea(quayId(call), stopAreas);
+            Instant arrival = parse(call.getExpectedArrivalTime());
+            Instant departure = parse(call.getExpectedDepartureTime());
+            Instant leaves = departure != null ? departure : arrival;
+            if (stopAreaId == null || !names.containsKey(stopAreaId) || recorded.contains(stopAreaId) || cancelled(call)
+                || leaves == null || !leaves.isBefore(now.minus(PAST_MARGIN))) {
+                continue;
+            }
+            past.add(pastCall(stopAreaId, names.get(stopAreaId), arrival, departure, parse(call.getAimedArrivalTime()),
+                parse(call.getAimedDepartureTime()), false,
+                SiriValues.platform(Optional.ofNullable(call.getArrivalPlatformName()).map(ArrivalPlatformName::getValue).orElse(null),
+                    Optional.ofNullable(call.getDeparturePlatformName()).map(DeparturePlatformName::getValue).orElse(null))));
+        }
+        // In time order (the feed's Order is not reliable: it jumps between the calls made and the next ones)
+        past.sort(Comparator.comparing(call -> Stream.of(call.departure(), call.arrival(), call.aimedDeparture(), call.aimedArrival())
+            .filter(Objects::nonNull).findFirst().orElse(Instant.MAX)));
+        Vehicle vehicle = vehicles.stream()
+            .filter(v -> v.id().equals(run.id()) || (run.journeyKey() != null && run.journeyKey().equals(v.journeyKey())))
+            .findFirst().orElse(null);
+        return new VehicleRun(run.id(), run.name(), run.number(), run.destination(), run.trainLength(), vehicle, past, calls(run, names));
+    }
+
+    private static PastCall pastCall(String stopAreaId, String name, Instant arrival, Instant departure, Instant aimedArrival,
+                                     Instant aimedDeparture, boolean measured, String platform) {
+        Integer delay = departure != null && aimedDeparture != null ? Integer.valueOf((int) Duration.between(aimedDeparture, departure).toSeconds())
+            : arrival != null && aimedArrival != null ? Integer.valueOf((int) Duration.between(aimedArrival, arrival).toSeconds())
+            : null;
+        return new PastCall(stopAreaId, name, arrival, departure, aimedArrival, aimedDeparture, measured, delay, platform);
+    }
+
+    /** Every status given says the stop was not served ({@code cancelled}, {@code missed}) */
+    private static boolean gone(String... statuses) {
+        List<String> given = Stream.of(statuses).filter(StringUtils::isNotBlank).toList();
+        return !given.isEmpty() && given.stream().map(SiriValues::status).allMatch(SiriValues::gone);
+    }
+
+    private static String ref(EstimatedVehicleJourney journey) {
+        return Optional.ofNullable(journey.getDatedVehicleJourneyRef()).map(DatedVehicleJourneyRef::getValue).orElse(null);
+    }
+
+    /** Every number and name the journey is given */
+    private static Set<String> names(EstimatedVehicleJourney journey) {
+        return Stream.of(
+                Optional.ofNullable(journey.getVehicleJourneyName()).orElse(List.of()).stream().map(VehicleJourneyName::getValue),
+                Optional.ofNullable(journey.getJourneyNote()).orElse(List.of()).stream().map(JourneyNote::getValue),
+                Optional.ofNullable(journey.getJourneyPatternName()).orElse(List.of()).stream().map(JourneyPatternName::getValue),
+                Optional.ofNullable(journey.getTrainNumbers()).map(TrainNumbers::getTrainNumberRef).orElse(List.of()).stream()
+                    .map(TrainNumberRef::getValue))
+            .flatMap(Function.identity())
+            .filter(StringUtils::isNotBlank)
+            .collect(Collectors.toSet());
+    }
+
+    /**
+     * How far the journey's scheduled time at the stop area (departure, else arrival; a call made or to make) is from
+     * [aimed]; the longest when it doesn't stop there or either is unknown
+     */
+    private static Duration aimedGap(EstimatedVehicleJourney journey, String stopAreaId, Instant aimed, Map<String, String> stopAreas) {
+        if (stopAreaId == null || aimed == null) {
+            return ChronoUnit.FOREVER.getDuration();
+        }
+        Stream<Instant> recorded = recordedCalls(journey).stream()
+            .filter(call -> stopAreaId.equals(stopArea(quayId(call), stopAreas)))
+            .map(call -> Optional.ofNullable(parse(call.getAimedDepartureTime())).orElse(parse(call.getAimedArrivalTime())));
+        Stream<Instant> next = calls(journey).stream()
+            .filter(call -> stopAreaId.equals(stopArea(quayId(call), stopAreas)))
+            .map(call -> Optional.ofNullable(parse(call.getAimedDepartureTime())).orElse(parse(call.getAimedArrivalTime())));
+        return Stream.concat(recorded, next).filter(Objects::nonNull)
+            .map(time -> Duration.between(time, aimed).abs())
+            .min(Comparator.naturalOrder())
+            .orElse(ChronoUnit.FOREVER.getDuration());
     }
 
     /**
