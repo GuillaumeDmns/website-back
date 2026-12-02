@@ -233,6 +233,31 @@ public class VehicleService {
     }
 
     /**
+     * Each journey once: IDFM's new platform gives every SNCF journey under two producers, the same id after
+     * {@code VehicleJourney::} ({@code SNCF:VehicleJourney::5b9bc12f-…:LOC} and {@code SNCF_MAGENTA_PRD:VehicleJourney::
+     * 5b9bc12f-…:LOC}), one following the train, the other its schedule loaded in the night and never updated (line L
+     * on 2 December 2026: 54 of its 82 trains twice, shown as two vehicles). The one recorded last is kept, in the
+     * place of the first one.
+     */
+    static List<EstimatedVehicleJourney> withoutCopies(List<EstimatedVehicleJourney> journeys) {
+        Map<String, EstimatedVehicleJourney> kept = new LinkedHashMap<>();
+        for (EstimatedVehicleJourney journey : journeys) {
+            String ref = Optional.ofNullable(journey.getDatedVehicleJourneyRef()).map(DatedVehicleJourneyRef::getValue).orElse(null);
+            int at = ref == null ? -1 : ref.indexOf("::");
+            if (at < 0) {
+                kept.put("journey:" + kept.size(), journey);
+                continue;
+            }
+            kept.merge(ref.substring(at + 2), journey, (first, second) -> recordedAt(second).isAfter(recordedAt(first)) ? second : first);
+        }
+        return kept.size() == journeys.size() ? journeys : List.copyOf(kept.values());
+    }
+
+    private static Instant recordedAt(EstimatedVehicleJourney journey) {
+        return Optional.ofNullable(parse(journey.getRecordedAtTime())).orElse(Instant.MIN);
+    }
+
+    /**
      * The line's vehicles the real time measured leaving a stop area in the last half hour, the last one first, from the
      * calls already made of the network snapshot ({@code ActualDepartureTime}): never a request of their own (a line's
      * estimated-timetable has a small quota), empty without the snapshot (development machine, a line it lacks). Being
@@ -248,7 +273,8 @@ public class VehicleService {
         return departedCache.get(new DepartedKey(lineId, stopAreaId, line.at()), key -> departed(line.journeys(), stopAreaId));
     }
 
-    private List<DepartedRide> departed(List<EstimatedVehicleJourney> journeys, String stopAreaId) {
+    private List<DepartedRide> departed(List<EstimatedVehicleJourney> raw, String stopAreaId) {
+        List<EstimatedVehicleJourney> journeys = withoutCopies(raw);
         Map<String, String> stopAreas = stopAreas(journeys);
         Instant since = Instant.now().minus(DEPARTED_FOR);
         List<DepartedRide> departed = new ArrayList<>();
@@ -361,7 +387,7 @@ public class VehicleService {
         }
         List<EstimatedVehicleJourney> journeys;
         try {
-            journeys = journeysSource.get();
+            journeys = withoutCopies(journeysSource.get());
         } catch (QuotaExceededException e) {
             if (e.isGuestShare()) {
                 throw e;
