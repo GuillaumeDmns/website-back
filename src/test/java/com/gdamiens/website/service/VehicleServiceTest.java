@@ -341,6 +341,24 @@ class VehicleServiceTest {
     }
 
     @Test
+    void aJourneyGivenByTwoProducersIsOneVehicleFollowedByTheOneRecordedLast() {
+        // As on line L on 2 December 2026: the train under SNCF:VehicleJourney::<id> (followed now) and under
+        // SNCF_MAGENTA_PRD:VehicleJourney::<id> (its schedule loaded in the night, never updated, behind)
+        trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
+        JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(
+            train("SNCF_MAGENTA_PRD:VehicleJourney::5b9bc12f:LOC", "123457", call(N2, -2), call(M, 2), call(A, 5), call(P, 9)),
+            train("SNCF:VehicleJourney::5b9bc12f:LOC", "123457", call(A, 5), call(P, 9)))));
+        ((ObjectNode) journeys(root).get(0)).put("RecordedAtTime", at(-600).toString());
+        ((ObjectNode) journeys(root).get(1)).put("RecordedAtTime", at(-1).toString());
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(parse(root));
+
+        Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
+
+        assertThat(vehicle.id()).isEqualTo("SNCF:VehicleJourney::5b9bc12f:LOC");
+        assertThat(vehicle.toStopId()).isEqualTo(A.id());
+    }
+
+    @Test
     void aStopLeftWithoutMeasuredTimeHasNoLeftAt() {
         trip("T-N", "123457", N1, -6, N2, -2, M, 2, A, 5, P, 9);
         feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
