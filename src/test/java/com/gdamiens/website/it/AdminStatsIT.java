@@ -137,6 +137,27 @@ class AdminStatsIT extends IntegrationTest {
     }
 
     @Test
+    void keepsTheAvailabilityPerHour() {
+        EXTERNAL.on("/site/", Response.json("{}"));
+        EXTERNAL.on("/site/down", Response.status(503));
+        Api admin = admin().api();
+        // A site check (at most once a minute, maybe done by another test) and a PRIM call
+        admin.get("/api/admin/stats/sites");
+        admin.post("/api/admin/actions/traffic");
+
+        JsonNode hours = admin.get("/api/admin/stats/availability?days=1").json().path("hours");
+
+        JsonNode prim = hours.values().stream().filter(hour -> "prim:DISRUPTIONS_BULK".equals(hour.path("target").asString()))
+            .reduce((first, last) -> last).orElseThrow();
+        assertThat(prim.path("checks").asInt()).isGreaterThanOrEqualTo(1);
+        assertThat(prim.path("totalMillis").asLong()).isGreaterThanOrEqualTo(0);
+        JsonNode down = hours.values().stream().filter(hour -> hour.path("target").asString().startsWith("site:")
+            && hour.path("target").asString().endsWith("/site/down")).reduce((first, last) -> last).orElseThrow();
+        assertThat(down.path("failures").asInt()).isEqualTo(down.path("checks").asInt()).isPositive();
+        assertThat(guest().get("/api/admin/stats/availability").status()).isEqualTo(403);
+    }
+
+    @Test
     void fetchesTheTrafficNow() {
         Api admin = admin().api();
 

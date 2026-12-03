@@ -18,11 +18,14 @@ import com.gdamiens.website.repository.AdminStatsRepository.TableSize;
 import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.security.SecurityEvents;
+import com.gdamiens.website.supervision.Availability;
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.usage.UsageRecorder;
 import com.gdamiens.website.utils.ParisTime;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.SpringBootVersion;
 import org.springframework.boot.info.BuildProperties;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import javax.net.ssl.SSLSession;
@@ -47,6 +50,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Usage statistics of the administration, from what the service already keeps: accounts and their sessions, favorites,
@@ -89,6 +93,10 @@ public class AdminStatsService {
 
     private final SecurityEvents securityEvents;
 
+    private final Availability availability;
+
+    private final TaskJournal tasks;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(SITE_TIMEOUT)
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -99,7 +107,10 @@ public class AdminStatsService {
     public AdminStatsService(AdminStatsRepository repository, NetworkRepository networkRepository, NetworkService networkService,
                              GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, ApiQuota apiQuota,
                              ApplicationProperties applicationProperties, ObjectProvider<BuildProperties> buildProperties,
-                             UsageRecorder usageRecorder, AppVersion appVersion, Clock clock, SecurityEvents securityEvents) {
+                             UsageRecorder usageRecorder, AppVersion appVersion, Clock clock, SecurityEvents securityEvents,
+                             Availability availability, TaskJournal tasks) {
+        this.availability = availability;
+        this.tasks = tasks;
         this.securityEvents = securityEvents;
         this.repository = repository;
         this.networkRepository = networkRepository;
@@ -328,10 +339,33 @@ public class AdminStatsService {
                         results.add(new SiteCheck(urls.get(i), null, null, null, e.getMessage()));
                     }
                 }
+                results.forEach(check -> availability.record(Availability.SITE + check.url(), up(check),
+                    check.millis() == null ? SITE_TIMEOUT.toMillis() : check.millis()));
                 sites = new Sites(clock.instant(), results);
             }
             return sites;
         }
+    }
+
+    /** The sites checked every minute, whether an admin looks or not: their availability is kept per hour */
+    @Scheduled(initialDelay = 30, fixedDelay = 60, timeUnit = TimeUnit.SECONDS)
+    public void checkSites() {
+        tasks.run("sites-check", this::sites);
+    }
+
+    /** A site answered without a server error (a redirect or a 404 is an answer) */
+    static boolean up(SiteCheck check) {
+        return check.status() != null && check.status() < 500;
+    }
+
+    /**
+     * @param hours per hour and target ({@code site:<url>}, {@code prim:<API>}) over the period
+     */
+    public record AvailabilityHistory(List<Availability.HourCount> hours) {
+    }
+
+    public AvailabilityHistory availability(int days) {
+        return new AvailabilityHistory(availability.since(clock.instant().minus(Duration.ofDays(Math.clamp(days, 1, 90)))));
     }
 
     private SiteCheck check(String url) {
