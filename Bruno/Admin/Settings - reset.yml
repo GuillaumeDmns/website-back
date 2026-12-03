@@ -1,0 +1,22 @@
+info:
+  name: "Settings - reset"
+  type: http
+  seq: 29
+
+http:
+  method: DELETE
+  url: "{{baseUrl}}/api/admin/settings/apps.notice"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Rend à un réglage la valeur de la configuration.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

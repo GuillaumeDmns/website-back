@@ -38,6 +38,11 @@ public class RateLimiter {
         return entry.bucket.tryConsumeAndReturnRemaining(1);
     }
 
+    /** Forgets every bucket: their limits changed (an admin's setting), everyone's counts start again */
+    public void clear() {
+        buckets.clear();
+    }
+
     @Scheduled(fixedDelay = 5, timeUnit = java.util.concurrent.TimeUnit.MINUTES)
     public void evictIdleBuckets() {
         long now = System.nanoTime();

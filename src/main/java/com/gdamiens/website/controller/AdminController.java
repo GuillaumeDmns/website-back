@@ -4,6 +4,7 @@ import com.gdamiens.website.model.GtfsImport;
 import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.client.PrimCircuitBreaker;
+import com.gdamiens.website.configuration.Settings;
 import com.gdamiens.website.controller.object.v2.LineTraffic;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.RefreshTokenService;
@@ -14,10 +15,15 @@ import com.gdamiens.website.supervision.TaskJournal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 import java.lang.management.ManagementFactory;
 import java.security.Principal;
@@ -52,9 +58,13 @@ public class AdminController {
 
     private final LogJournal logJournal;
 
+    private final Settings settings;
+
     public AdminController(ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker, GtfsImportRepository gtfsImportRepository,
                            TrafficService trafficService, StopSearch stopSearch, RefreshTokenService refreshTokenService,
-                           SecurityEvents securityEvents, TaskJournal taskJournal, LogJournal logJournal) {
+                           SecurityEvents securityEvents, TaskJournal taskJournal, LogJournal logJournal,
+                           Settings settings) {
+        this.settings = settings;
         this.taskJournal = taskJournal;
         this.logJournal = logJournal;
         this.securityEvents = securityEvents;
@@ -123,6 +133,36 @@ public class AdminController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public LogJournal.Logs getLogs() {
         return logJournal.logs();
+    }
+
+    @GetMapping("/settings")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Settings an admin may change without a deployment: what the apps are told at start-up, guests' share, budgets, rate limits; with the configuration's value",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public List<Settings.Setting> getSettings() {
+        return settings.all();
+    }
+
+    public record SettingValue(JsonNode value) {
+    }
+
+    @PutMapping("/settings/{key}")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Sets a setting now and from now on (400 invalid_setting for a wrong value; a budget or a rate limit starts everyone's counts again)",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public Settings.Setting setSetting(@PathVariable String key, @RequestBody SettingValue body, Principal principal) {
+        Settings.Setting setting = settings.set(key, body.value());
+        securityEvents.adminAction(principal.getName(), "setting:" + key, null, null);
+        return setting;
+    }
+
+    @DeleteMapping("/settings/{key}")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Gives a setting the configuration's value again", security = @SecurityRequirement(name = "Auth. Token"))
+    public Settings.Setting resetSetting(@PathVariable String key, Principal principal) {
+        Settings.Setting setting = settings.reset(key);
+        securityEvents.adminAction(principal.getName(), "setting-reset:" + key, null, null);
+        return setting;
     }
 
     /** What an action did: when, and how much (disruptions fetched, stop areas indexed, sessions deleted...) */
