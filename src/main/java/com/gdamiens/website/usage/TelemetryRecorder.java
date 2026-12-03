@@ -178,4 +178,46 @@ public class TelemetryRecorder {
             new MapSqlParameterSource("from", from),
             (rs, row) -> new DayMetric(rs.getObject(1, LocalDate.class), rs.getString(2), rs.getLong(3)));
     }
+
+    /** The errors of [day] ({@code error:<version>:<type>@<where>}) and their counts, the counts not saved yet included */
+    public Map<String, Long> errorsOn(LocalDate day) {
+        flush();
+        Map<String, Long> errors = new java.util.LinkedHashMap<>();
+        jdbc.query("SELECT metric, count FROM public.telemetry_daily WHERE day = :day AND metric LIKE 'error:%'",
+            new MapSqlParameterSource("day", day), rs -> {
+                errors.put(rs.getString(1), rs.getLong(2));
+            });
+        return errors;
+    }
+
+    /**
+     * The errors seen in the [days] days before [day], as {@code <type>@<where>} whatever the version; null when nothing at all
+     * was sent then (the apps' first days: every error would look new)
+     */
+    public java.util.Set<String> errorsBefore(LocalDate day, int days) {
+        MapSqlParameterSource range = new MapSqlParameterSource("from", day.minusDays(days)).addValue("day", day);
+        Boolean any = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM public.telemetry_daily WHERE day >= :from AND day < :day)", range,
+            Boolean.class);
+        if (!Boolean.TRUE.equals(any)) {
+            return null;
+        }
+        java.util.Set<String> errors = new java.util.HashSet<>();
+        jdbc.query("SELECT DISTINCT metric FROM public.telemetry_daily WHERE day >= :from AND day < :day AND metric LIKE 'error:%'", range,
+            rs -> {
+                errors.add(errorKey(rs.getString(1)));
+            });
+        return errors;
+    }
+
+    /** {@code <type>@<where>} of {@code error:<version>:<type>@<where>} (a version has no colon) */
+    public static String errorKey(String metric) {
+        int version = metric.indexOf(':', "error:".length());
+        return version < 0 ? metric : metric.substring(version + 1);
+    }
+
+    /** The version of {@code error:<version>:<type>@<where>} */
+    public static String errorVersion(String metric) {
+        int version = metric.indexOf(':', "error:".length());
+        return version < 0 ? "unknown" : metric.substring("error:".length(), version);
+    }
 }

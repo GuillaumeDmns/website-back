@@ -9,6 +9,7 @@ import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.AdminStatsService;
 import com.gdamiens.website.service.GtfsImportService;
+import com.gdamiens.website.usage.TelemetryRecorder;
 import com.gdamiens.website.utils.ParisTime;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +72,18 @@ public class Alerts {
     /** Refusals of a kind a day that make an alert (website-admin's SECURITY_EVENT_THRESHOLD) */
     static final int SECURITY_EVENTS_PER_DAY = 20;
 
+    /** The apps' errors in a day (every device) that make an alert */
+    static final int APP_ERRORS_PER_DAY = 50;
+
+    /** Days an app error must not have been seen to be new */
+    static final int APP_ERRORS_MEMORY = 90;
+
+    /** The quotas' use measured over this while projecting the day's */
+    static final Duration FORECAST_WINDOW = Duration.ofHours(1);
+
+    /** Shortest measure to project from */
+    static final Duration FORECAST_MIN = Duration.ofMinutes(30);
+
     private static final Duration PUBLISHED_VERSION_MAX_AGE = Duration.ofMinutes(15);
 
     static final Map<ApiQuota.Api, String> API_LABELS = Map.of(
@@ -128,7 +141,21 @@ public class Alerts {
      * @param raised   the ids raised (found at {@link #STREAK} checks in a row) and not resolved
      * @param notifies whether raised and resolved alerts are pushed to ntfy
      */
-    public record State(Instant checkedAt, List<Alert> alerts, Set<String> raised, List<Event> history, boolean notifies, List<Mute> mutes) {
+    public record State(Instant checkedAt, List<Alert> alerts, Set<String> raised, List<Event> history, boolean notifies, List<Mute> mutes,
+                        List<Forecast> forecasts) {
+    }
+
+    /**
+     * A quota's day at the pace of the last hour
+     *
+     * @param perHour   calls per hour over the last hour, null until measured over {@link #FORECAST_MIN}
+     * @param projected the calls by midnight (Paris) at that pace, null with it
+     * @param exhaustedAt when the limit is reached at that pace, null when not today
+     */
+    public record Forecast(ApiQuota.Api api, int used, int limit, Integer perHour, Integer projected, Instant exhaustedAt) {
+    }
+
+    private record Sample(Instant at, int used) {
     }
 
     private record Found(String id, String kind, String tone, String text) {
@@ -158,6 +185,17 @@ public class Alerts {
 
     private final Map<String, Mute> mutes = new LinkedHashMap<>();
 
+    private final TelemetryRecorder telemetry;
+
+    private final Map<ApiQuota.Api, Deque<Sample>> samples = new HashMap<>();
+
+    private List<Forecast> forecasts = List.of();
+
+    /** The app errors seen before {@link #errorsDay} ({@code <type>@<where>}), null without telemetry before it */
+    private Set<String> errorsBefore;
+
+    private LocalDate errorsDay;
+
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     private final Map<String, Instant> since = new HashMap<>();
@@ -180,7 +218,8 @@ public class Alerts {
 
     public Alerts(GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, PrimCircuitBreaker circuitBreaker,
                   ApiQuota apiQuota, AdminStatsService adminStatsService, AdminStatsRepository adminStatsRepository, TaskJournal taskJournal,
-                  LogJournal logJournal, ApplicationProperties properties, Clock clock, NamedParameterJdbcTemplate jdbc) {
+                  LogJournal logJournal, ApplicationProperties properties, Clock clock, NamedParameterJdbcTemplate jdbc,
+                  TelemetryRecorder telemetry) {
         this.gtfsImportRepository = gtfsImportRepository;
         this.gtfsImportService = gtfsImportService;
         this.circuitBreaker = circuitBreaker;
@@ -192,6 +231,7 @@ public class Alerts {
         this.settings = properties.getAlerts();
         this.clock = clock;
         this.jdbc = jdbc;
+        this.telemetry = telemetry;
     }
 
     /** The mutes kept across restarts */
@@ -316,7 +356,7 @@ public class Alerts {
 
     private State snapshot() {
         return new State(checkedAt, current, Set.copyOf(raised.keySet()), List.copyOf(history), !settings.getNtfyUrl().isBlank(),
-            List.copyOf(mutes.values()));
+            List.copyOf(mutes.values()), forecasts);
     }
 
     /**
@@ -379,11 +419,13 @@ public class Alerts {
         List<Found> found = new ArrayList<>();
         gtfs(now, found);
         prim(found);
+        forecast(now, found);
         sites(now, found);
         machine(found);
         security(found);
         tasks(found);
         logs(now, found);
+        appErrors(now, found);
         return found;
     }
 
@@ -502,6 +544,84 @@ public class Alerts {
         int errors = logJournal.logs().perHour().stream().filter(hour -> !hour.hour().isBefore(hourAgo)).mapToInt(LogJournal.Hour::errors).sum();
         if (errors >= ERRORS_PER_HOUR) {
             found.add(new Found("logs", "logs", "warn", errors + " erreurs journalisées depuis une heure"));
+        }
+    }
+
+    /** Projects each quota's day at the pace of the last hour; alerts when it runs out before midnight */
+    private void forecast(Instant now, List<Found> found) {
+        Instant midnight = LocalDate.ofInstant(now, ParisTime.ZONE).plusDays(1).atStartOfDay(ParisTime.ZONE).toInstant();
+        List<Forecast> next = new ArrayList<>();
+        for (ApiQuota.Usage quota : apiQuota.usage()) {
+            Deque<Sample> measures = samples.computeIfAbsent(quota.api(), api -> new ArrayDeque<>());
+            if (!measures.isEmpty() && (measures.peekLast().used() > quota.used()
+                || !LocalDate.ofInstant(measures.peekLast().at(), ParisTime.ZONE).equals(LocalDate.ofInstant(now, ParisTime.ZONE)))) {
+                // A new day: the counts start again
+                measures.clear();
+            }
+            measures.addLast(new Sample(now, quota.used()));
+            while (measures.size() > 1 && measures.peekFirst().at().isBefore(now.minus(FORECAST_WINDOW))) {
+                measures.removeFirst();
+            }
+            Forecast forecast = project(quota.api(), quota.used(), quota.limit(), measures.peekFirst().at(), measures.peekFirst().used(), now,
+                midnight);
+            next.add(forecast);
+            Instant exhaustedAt = forecast.exhaustedAt();
+            double ratio = quota.limit() > 0 ? (double) quota.used() / quota.limit() : 0;
+            // The vehicles' quota is earned through the day (VehiclePacing): its pace never runs it out
+            if (exhaustedAt != null && ratio < 0.75 && quota.api() != ApiQuota.Api.ESTIMATED_TIMETABLE) {
+                found.add(new Found("quota-forecast:" + quota.api(), "quota", "warn", API_LABELS.getOrDefault(quota.api(), quota.api().name())
+                    + " : au rythme de la dernière heure, quota épuisé vers "
+                    + exhaustedAt.atZone(ParisTime.ZONE).toLocalTime().truncatedTo(ChronoUnit.MINUTES)));
+            }
+        }
+        forecasts = List.copyOf(next);
+    }
+
+    /** The day of a quota used [used] times now and [usedThen] at [then], at that pace until [midnight] */
+    static Forecast project(ApiQuota.Api api, int used, int limit, Instant then, int usedThen, Instant now, Instant midnight) {
+        Duration measured = Duration.between(then, now);
+        if (measured.compareTo(FORECAST_MIN) < 0) {
+            return new Forecast(api, used, limit, null, null, null);
+        }
+        double perSecond = (double) (used - usedThen) / measured.toSeconds();
+        int projected = used + (int) Math.round(perSecond * Duration.between(now, midnight).toSeconds());
+        Instant exhaustedAt = perSecond <= 0 || used >= limit ? null : now.plusSeconds((long) ((limit - used) / perSecond));
+        if (exhaustedAt != null && !exhaustedAt.isBefore(midnight)) {
+            exhaustedAt = null;
+        }
+        return new Forecast(api, used, limit, (int) Math.round(perSecond * 3600), projected, exhaustedAt);
+    }
+
+    /** Many app errors today, or one never seen in the last {@link #APP_ERRORS_MEMORY} days (an update brought it) */
+    private void appErrors(Instant now, List<Found> found) {
+        LocalDate today = LocalDate.ofInstant(now, ParisTime.ZONE);
+        Map<String, Long> errors;
+        try {
+            // Again each day, and while the apps had sent nothing before
+            if (!today.equals(errorsDay) || errorsBefore == null) {
+                errorsBefore = telemetry.errorsBefore(today, APP_ERRORS_MEMORY);
+                errorsDay = today;
+            }
+            errors = telemetry.errorsOn(today);
+        } catch (DataAccessException e) {
+            return;
+        }
+        long total = errors.values().stream().mapToLong(Long::longValue).sum();
+        if (total >= APP_ERRORS_PER_DAY) {
+            found.add(new Found("app-errors", "app", "warn", total + " erreurs de l'app aujourd'hui (tous appareils)"));
+        }
+        if (errorsBefore == null) {
+            return;
+        }
+        // The most frequent first
+        List<String> fresh = errors.entrySet().stream().filter(error -> !errorsBefore.contains(TelemetryRecorder.errorKey(error.getKey())))
+            .sorted(Map.Entry.<String, Long>comparingByValue().reversed()).map(Map.Entry::getKey).toList();
+        if (!fresh.isEmpty()) {
+            String first = fresh.getFirst();
+            String key = TelemetryRecorder.errorKey(first);
+            int at = key.indexOf('@');
+            found.add(new Found("app-errors-new", "app", "warn", "Nouvelle erreur de l'app : " + key.substring(0, at) + " à " + key.substring(at + 1)
+                + " (version " + TelemetryRecorder.errorVersion(first) + ")" + (fresh.size() > 1 ? " et " + (fresh.size() - 1) + " autre(s)" : "")));
         }
     }
 }

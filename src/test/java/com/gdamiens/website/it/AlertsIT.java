@@ -11,8 +11,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import tools.jackson.databind.JsonNode;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -23,6 +28,9 @@ class AlertsIT extends IntegrationTest {
 
     @Autowired
     private Alerts alerts;
+
+    @Autowired
+    private NamedParameterJdbcTemplate jdbc;
 
     /** The sites are checked at most once a minute: the same answers for every test, whichever comes first */
     @BeforeEach
@@ -94,6 +102,41 @@ class AlertsIT extends IntegrationTest {
             admin.post("/api/admin/actions/alert-unmute", Map.of("id", "logs"));
             admin.post("/api/admin/actions/logs-clear");
         }
+    }
+
+    @Test
+    void raisesTheAppsErrorsManyOrNew() {
+        LocalDate today = LocalDate.now(ZoneId.of("Europe/Paris"));
+        MapSqlParameterSource yesterday = new MapSqlParameterSource("day", today.minusDays(1))
+            .addValue("metric", "error:1.0.0:StateError@lib/features/go/known.dart:12");
+        jdbc.update("INSERT INTO public.telemetry_daily (day, metric, count) VALUES (:day, :metric, 3) ON CONFLICT DO NOTHING", yesterday);
+        try {
+            Api device = guest();
+            device.post("/api/v2/telemetry", Map.of("errors", List.of(
+                // Seen yesterday in another version: not new
+                Map.of("kind", "StateError", "where", "lib/features/go/known.dart:12", "count", 20),
+                Map.of("kind", "RangeError", "where", "lib/features/stops/new_one.dart:7", "count", 40))));
+
+            List<Alerts.Alert> found = alerts.check().alerts();
+
+            assertThat(found).anySatisfy(alert -> {
+                assertThat(alert.id()).isEqualTo("app-errors");
+                assertThat(alert.kind()).isEqualTo("app");
+            });
+            assertThat(found).filteredOn(alert -> "app-errors-new".equals(alert.id())).singleElement()
+                .satisfies(alert -> assertThat(alert.text()).startsWith("Nouvelle erreur de l'app : RangeError à lib/features/stops/new_one.dart:7"));
+        } finally {
+            jdbc.update("DELETE FROM public.telemetry_daily WHERE day = :day AND metric = :metric", yesterday);
+        }
+    }
+
+    @Test
+    void projectsTheQuotasDay() {
+        JsonNode forecasts = admin().api().get("/api/admin/alerts").json().path("forecasts");
+
+        // Every quota, its pace once measured for half an hour
+        assertThat(forecasts.values().stream().map(forecast -> forecast.path("api").asString())).contains("NAVITIA", "STOP_MONITORING");
+        assertThat(forecasts.values()).allSatisfy(forecast -> assertThat(forecast.path("limit").asInt()).isPositive());
     }
 
     @Test
