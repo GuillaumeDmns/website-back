@@ -102,6 +102,10 @@ public class UsageFilter extends OncePerRequestFilter {
                 if (version != null) {
                     recorder.member("version:" + version, identity);
                 }
+                if (platform != null && version != null) {
+                    // A version per platform: a minimum version is set per platform
+                    recorder.member("release:" + platform + "/" + version, identity);
+                }
                 String os = headerValue(request.getHeader(OS_HEADER));
                 if (os != null) {
                     recorder.member("os:" + os, identity);

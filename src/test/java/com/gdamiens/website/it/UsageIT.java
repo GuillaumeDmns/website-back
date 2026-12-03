@@ -107,6 +107,7 @@ class UsageIT extends IntegrationTest {
 
         // Each device once, however many requests it made
         assertThat(metric(audience, "version:" + version)).isEqualTo(2);
+        assertThat(metric(audience, "release:android/" + version)).isEqualTo(2);
         assertThat(metric(audience, "os:android-" + version.replace(".", ""))).isEqualTo(2);
         assertThat(metric(audience, "device:tablet")).isGreaterThanOrEqualTo(2);
         assertThat(metric(audience, "active:guest")).isGreaterThanOrEqualTo(2);
