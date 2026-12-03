@@ -151,6 +151,27 @@ Sans secret, `POST /api/auth/google/desktop` répond 503 et l'app desktop contin
 
 La connexion se fait **uniquement avec Google** : il n'y a plus de comptes à mot de passe. Pour Bruno et les scripts, un admin crée un **jeton d'API personnel** (`gdpat_…`, 365 jours au plus) dans « Mon compte » de l'app, puis le met dans la variable secrète `apiToken` de l'environnement Bruno : la collection l'échange toute seule contre un JWT (`POST /api/auth/api-token`). On le révoque au même endroit.
 
+### Alertes sur le téléphone (ntfy)
+
+Le serveur vérifie chaque minute ce qui mérite un coup d'œil (GTFS en retard, PRIM coupé, quota presque épuisé, site ou certificat, disque, sécurité, tâche en échec, erreurs) et l'affiche dans l'administration. Pour le recevoir aussi sur le téléphone :
+
+1. Installer l'app **ntfy** et s'abonner à un sujet au nom impossible à deviner (par exemple `gd-admin-` suivi de 20 caractères aléatoires : sur ntfy.sh, qui connaît le nom lit les messages).
+2. Sous `application:` de `/etc/guillaumedamiens/application-prod.yml`, puis redémarrer le service :
+
+```yaml
+  alerts:
+    ntfy-url: https://ntfy.sh/gd-admin-xxxxxxxxxxxxxxxxxxxx
+    # ntfy-token: tk_…           # seulement pour un sujet protégé par un jeton
+```
+
+3. Dans l'administration, « Réglages & accès » → « Envoyer une notification de test ».
+
+Une alerte part quand elle est vue deux minutes de suite, puis « Résolu » quand elle a disparu deux minutes de suite. Un tap sur la notification ouvre l'administration. Les textes ne contiennent ni compte ni adresse.
+
+### Réglages à chaud
+
+Les versions minimales des apps, les fonctions coupées, le message pour tous, la part des invités dans les quotas, les budgets d'itinéraires et les limites de requêtes se changent dans l'administration (« Réglages & accès »), sans redémarrage : gardés dans la table `setting`, ils remplacent les valeurs de la configuration, qui restent les valeurs par défaut (« Revenir à la configuration »).
+
 ### App web
 
 En ligne depuis le 9 octobre 2026 sur `https://app.guillaumedamiens.com` : site nginx activé (`/etc/nginx/sites-enabled/app.guillaumedamiens.com`), certificat Let's Encrypt posé par certbot (renouvelé par `certbot.timer`). Les builds arrivent par la CI de website-app (tag `v*`) dans `/var/www/guillaumedamiens-app/releases/<version>/`, avec un lien `current`. `deploy/nginx/apply.sh` n'installe ce site que la première fois : certbot y a ajouté son bloc HTTPS, qu'il ne faut pas écraser.

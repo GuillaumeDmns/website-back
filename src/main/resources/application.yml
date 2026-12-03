@@ -64,8 +64,8 @@ application:
   # alerts: { ntfy-url: https://ntfy.sh/<secret topic> }. Empty: the alerts are only shown in the administration
   alerts:
     ntfy-url: ""
-  # What the apps are told at start-up (GET /api/v2/app-config). In production, set in application-prod.yml and
-  # restart: e.g. min-versions: { android: 0.14.0 }, disabled-features: [vehicles], notice: { fr: "…", en: "…" }
+  # What the apps are told at start-up (GET /api/v2/app-config): the defaults, e.g. min-versions: { android: 0.14.0 },
+  # disabled-features: [vehicles], notice: { fr: "…", en: "…" }. An admin changes them live (Settings, table setting)
   apps:
     min-versions: {}
     disabled-features: []
