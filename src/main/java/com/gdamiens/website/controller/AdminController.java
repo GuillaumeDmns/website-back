@@ -190,6 +190,14 @@ public class AdminController {
         return settings.all();
     }
 
+    @GetMapping("/settings/history")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "The last 100 changes of the settings (value before and after, null for the configuration's), the latest first",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public List<Settings.Change> getSettingsHistory() {
+        return settings.history(100);
+    }
+
     public record SettingValue(JsonNode value) {
     }
 

@@ -17,6 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -57,6 +58,18 @@ public class Settings {
      * @param defaultValue the configuration's
      * @param updatedAt    when an admin set it, null when it has the configuration's value
      */
+    /**
+     * A change by an admin
+     *
+     * @param before the admin's value before, null when it was the configuration's
+     * @param after  the admin's value after, null when given back to the configuration's
+     */
+    public record Change(Instant at, String key, JsonNode before, JsonNode after) {
+    }
+
+    /** Changes kept */
+    static final Duration HISTORY = Duration.ofDays(730);
+
     public record Setting(String key, JsonNode value, JsonNode defaultValue, Instant updatedAt) {
     }
 
@@ -149,12 +162,14 @@ public class Settings {
             throw new CustomException("Wrong value for " + key + ": " + wrong, HttpStatus.BAD_REQUEST, "invalid_setting");
         }
         Instant now = clock.instant();
+        JsonNode before = adminValue(key);
         jdbc.update("""
                 INSERT INTO public.setting (key, value, updated_at) VALUES (:key, :value, :at)
                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at""",
             new MapSqlParameterSource("key", key).addValue("value", JSON.writeValueAsString(value)).addValue("at", Timestamp.from(now)));
         definition.set().accept(properties, value);
         updated.put(key, now);
+        changed(now, key, before, value);
         applied(key);
         return setting(definition);
     }
@@ -162,11 +177,51 @@ public class Settings {
     /** Gives [key] the configuration's value again */
     public synchronized Setting reset(String key) {
         Definition definition = known(key);
+        JsonNode before = adminValue(key);
         jdbc.update("DELETE FROM public.setting WHERE key = :key", new MapSqlParameterSource("key", key));
+        if (before != null) {
+            changed(clock.instant(), key, before, null);
+        }
         definition.set().accept(properties, defaults.get(key));
         updated.remove(key);
         applied(key);
         return setting(definition);
+    }
+
+    /** The last [limit] changes, the latest first */
+    public List<Change> history(int limit) {
+        return jdbc.query("""
+                SELECT changed_at, key, old_value, new_value FROM public.setting_change
+                ORDER BY changed_at DESC, id DESC LIMIT :limit""",
+            new MapSqlParameterSource("limit", limit),
+            (rs, row) -> new Change(rs.getTimestamp(1).toInstant(), rs.getString(2), json(rs.getString(3)), json(rs.getString(4))));
+    }
+
+    private JsonNode adminValue(String key) {
+        List<String> values = jdbc.queryForList("SELECT value FROM public.setting WHERE key = :key", new MapSqlParameterSource("key", key),
+            String.class);
+        return values.isEmpty() ? null : json(values.getFirst());
+    }
+
+    private void changed(Instant at, String key, JsonNode before, JsonNode after) {
+        jdbc.update("""
+                INSERT INTO public.setting_change (changed_at, key, old_value, new_value) VALUES (:at, :key, :before, :after)""",
+            new MapSqlParameterSource("at", Timestamp.from(at)).addValue("key", key)
+                .addValue("before", before == null ? null : JSON.writeValueAsString(before))
+                .addValue("after", after == null ? null : JSON.writeValueAsString(after)));
+        jdbc.update("DELETE FROM public.setting_change WHERE changed_at < :limit",
+            new MapSqlParameterSource("limit", Timestamp.from(at.minus(HISTORY))));
+    }
+
+    private static JsonNode json(String text) {
+        if (text == null) {
+            return null;
+        }
+        try {
+            return JSON.readTree(text);
+        } catch (JacksonException e) {
+            return null;
+        }
     }
 
     private void applied(String key) {

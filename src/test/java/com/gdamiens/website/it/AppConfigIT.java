@@ -5,6 +5,7 @@ import com.gdamiens.website.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +46,30 @@ class AppConfigIT extends IntegrationTest {
         }
 
         assertThat(api.get("/api/v2/app-config").json().path("notice").path("fr").asString()).isEqualTo("Grève mardi : trafic très perturbé");
+    }
+
+    @Test
+    void keepsWhatEachChangeReplaced() {
+        Api admin = admin().api();
+        try {
+            admin.put("/api/admin/settings/budget.guest-journeys-per-day", Map.of("value", 7));
+            admin.put("/api/admin/settings/budget.guest-journeys-per-day", Map.of("value", 9));
+        } finally {
+            admin.delete("/api/admin/settings/budget.guest-journeys-per-day");
+        }
+        // A setting already the configuration's: nothing changed, nothing kept
+        admin.delete("/api/admin/settings/budget.guest-journeys-per-day");
+
+        List<JsonNode> changes = admin.get("/api/admin/settings/history").json().values().stream()
+            .filter(change -> "budget.guest-journeys-per-day".equals(change.path("key").asString())).toList();
+        assertThat(changes).hasSize(3);
+        // The latest first: given back to the configuration, then 7 → 9, then the configuration's → 7
+        assertThat(changes.get(0).path("before").asInt()).isEqualTo(9);
+        assertThat(changes.get(0).path("after").isNull()).isTrue();
+        assertThat(changes.get(1).path("before").asInt()).isEqualTo(7);
+        assertThat(changes.get(1).path("after").asInt()).isEqualTo(9);
+        assertThat(changes.get(2).path("before").isNull()).isTrue();
+        assertThat(guest().get("/api/admin/settings/history").status()).isEqualTo(403);
     }
 
     @Test
