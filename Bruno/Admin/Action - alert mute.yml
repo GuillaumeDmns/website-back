@@ -1,0 +1,26 @@
+info:
+  name: "Action - alert mute"
+  type: http
+  seq: 41
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/admin/actions/alert-mute"
+  body:
+    type: json
+    data: |-
+      { "id": "disk", "hours": 24 }
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Met une alerte en sourdine : plus de notification ntfy pendant `hours` (1 à 168), ou jusqu'à sa résolution sans `hours`. Gardé en base.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

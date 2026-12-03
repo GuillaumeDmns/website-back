@@ -12,6 +12,13 @@ import com.gdamiens.website.service.GtfsImportService;
 import com.gdamiens.website.utils.ParisTime;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.gdamiens.website.exceptions.CustomException;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -20,6 +27,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -58,7 +66,7 @@ public class Alerts {
     static final long GTFS_MIN_FREE_DISK = 6L * 1024 * 1024 * 1024;
 
     /** Errors logged in the last hour that make an alert */
-    static final int ERRORS_PER_HOUR = 5;
+    public static final int ERRORS_PER_HOUR = 5;
 
     /** Refusals of a kind a day that make an alert (website-admin's SECURITY_EVENT_THRESHOLD) */
     static final int SECURITY_EVENTS_PER_DAY = 20;
@@ -97,8 +105,19 @@ public class Alerts {
      *              {@code security}, {@code task}, {@code logs}: the page that tells more
      * @param since first check that found it, of this streak
      */
-    public record Alert(String id, String kind, String tone, String text, Instant since) {
+    public record Alert(String id, String kind, String tone, String text, Instant since, Mute mute) {
     }
+
+    /**
+     * An alert an admin muted: raised and resolved without being pushed to the phone
+     *
+     * @param until null: until the alert is resolved
+     */
+    public record Mute(String id, Instant at, Instant until) {
+    }
+
+    /** Longest mute with an end */
+    static final Duration MAX_MUTE = Duration.ofDays(7);
 
     /** @param resolved the alert is gone, else raised */
     public record Event(Instant at, String id, String tone, String text, boolean resolved) {
@@ -109,7 +128,7 @@ public class Alerts {
      * @param raised   the ids raised (found at {@link #STREAK} checks in a row) and not resolved
      * @param notifies whether raised and resolved alerts are pushed to ntfy
      */
-    public record State(Instant checkedAt, List<Alert> alerts, Set<String> raised, List<Event> history, boolean notifies) {
+    public record State(Instant checkedAt, List<Alert> alerts, Set<String> raised, List<Event> history, boolean notifies, List<Mute> mutes) {
     }
 
     private record Found(String id, String kind, String tone, String text) {
@@ -135,6 +154,10 @@ public class Alerts {
 
     private final Clock clock;
 
+    private final NamedParameterJdbcTemplate jdbc;
+
+    private final Map<String, Mute> mutes = new LinkedHashMap<>();
+
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     private final Map<String, Instant> since = new HashMap<>();
@@ -157,7 +180,7 @@ public class Alerts {
 
     public Alerts(GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, PrimCircuitBreaker circuitBreaker,
                   ApiQuota apiQuota, AdminStatsService adminStatsService, AdminStatsRepository adminStatsRepository, TaskJournal taskJournal,
-                  LogJournal logJournal, ApplicationProperties properties, Clock clock) {
+                  LogJournal logJournal, ApplicationProperties properties, Clock clock, NamedParameterJdbcTemplate jdbc) {
         this.gtfsImportRepository = gtfsImportRepository;
         this.gtfsImportService = gtfsImportService;
         this.circuitBreaker = circuitBreaker;
@@ -168,6 +191,65 @@ public class Alerts {
         this.logJournal = logJournal;
         this.settings = properties.getAlerts();
         this.clock = clock;
+        this.jdbc = jdbc;
+    }
+
+    /** The mutes kept across restarts */
+    @EventListener(ApplicationReadyEvent.class)
+    public synchronized void loadMutes() {
+        try {
+            jdbc.query("SELECT alert_id, muted_at, until FROM public.alert_mute", Map.of(), rs -> {
+                Timestamp until = rs.getTimestamp(3);
+                mutes.put(rs.getString(1), new Mute(rs.getString(1), rs.getTimestamp(2).toInstant(), until == null ? null : until.toInstant()));
+            });
+        } catch (DataAccessException e) {
+            log.warn("Alert mutes not read: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Mutes an alert: no notification for it during [duration], or until it is resolved when null
+     *
+     * @throws CustomException 400 for a duration not positive or longer than {@link #MAX_MUTE}
+     */
+    public synchronized State mute(String id, Duration duration) {
+        Instant now = clock.instant();
+        Instant until = duration == null ? null : now.plus(duration);
+        if (id == null || id.isBlank() || id.length() > 300) {
+            throw new CustomException("An alert id is needed", HttpStatus.BAD_REQUEST, "invalid_mute");
+        }
+        if (until != null && (!until.isAfter(now) || until.isAfter(now.plus(MAX_MUTE)))) {
+            throw new CustomException("A mute ends within 7 days", HttpStatus.BAD_REQUEST, "invalid_mute");
+        }
+        Mute mute = new Mute(id, now, until);
+        jdbc.update("""
+                INSERT INTO public.alert_mute (alert_id, muted_at, until) VALUES (:id, :at, :until)
+                ON CONFLICT (alert_id) DO UPDATE SET muted_at = EXCLUDED.muted_at, until = EXCLUDED.until""",
+            new MapSqlParameterSource("id", id).addValue("at", Timestamp.from(now)).addValue("until", until == null ? null : Timestamp.from(until)));
+        mutes.put(id, mute);
+        current = current.stream().map(alert -> alert.id().equals(id) ? withMute(alert) : alert).toList();
+        return snapshot();
+    }
+
+    /** Pushes the alert to the phone again */
+    public synchronized State unmute(String id) {
+        removeMute(id);
+        current = current.stream().map(alert -> alert.id().equals(id) ? withMute(alert) : alert).toList();
+        return snapshot();
+    }
+
+    private void removeMute(String id) {
+        if (mutes.remove(id) != null) {
+            jdbc.update("DELETE FROM public.alert_mute WHERE alert_id = :id", new MapSqlParameterSource("id", id));
+        }
+    }
+
+    private Alert withMute(Alert alert) {
+        return new Alert(alert.id(), alert.kind(), alert.tone(), alert.text(), alert.since(), mutes.get(alert.id()));
+    }
+
+    private boolean muted(String id) {
+        return mutes.containsKey(id);
     }
 
     @Scheduled(initialDelay = 90, fixedDelay = 60, timeUnit = TimeUnit.SECONDS)
@@ -178,6 +260,11 @@ public class Alerts {
     /** Works out what is wrong now, raises and resolves alerts */
     public synchronized State check() {
         Instant now = clock.instant();
+        for (Mute mute : List.copyOf(mutes.values())) {
+            if (mute.until() != null && !mute.until().isAfter(now)) {
+                removeMute(mute.id());
+            }
+        }
         List<Found> found = find(now);
         Map<String, Found> byId = new LinkedHashMap<>();
         found.forEach(alert -> byId.putIfAbsent(alert.id(), alert));
@@ -205,14 +292,18 @@ public class Alerts {
                 Found gone = raised.remove(id);
                 absent.remove(id);
                 event(new Event(now, id, gone.tone(), gone.text(), true));
+                Mute mute = mutes.get(id);
+                if (mute != null && mute.until() == null) {
+                    removeMute(id);
+                }
             }
         }
         current = byId.values().stream()
-            .map(alert -> new Alert(alert.id(), alert.kind(), alert.tone(), alert.text(), since.get(alert.id())))
+            .map(alert -> new Alert(alert.id(), alert.kind(), alert.tone(), alert.text(), since.get(alert.id()), mutes.get(alert.id())))
             .sorted(Comparator.comparing((Alert alert) -> "bad".equals(alert.tone()) ? 0 : 1))
             .toList();
         checkedAt = now;
-        return state();
+        return snapshot();
     }
 
     /** The last check, a new one when the last is over a minute old (the tests, without scheduling) */
@@ -220,7 +311,12 @@ public class Alerts {
         if (checkedAt == null || checkedAt.isBefore(clock.instant().minus(Duration.ofMinutes(1)))) {
             return check();
         }
-        return new State(checkedAt, current, Set.copyOf(raised.keySet()), List.copyOf(history), !settings.getNtfyUrl().isBlank());
+        return snapshot();
+    }
+
+    private State snapshot() {
+        return new State(checkedAt, current, Set.copyOf(raised.keySet()), List.copyOf(history), !settings.getNtfyUrl().isBlank(),
+            List.copyOf(mutes.values()));
     }
 
     /**
@@ -238,6 +334,9 @@ public class Alerts {
             history.removeLast();
         }
         log.info("Alert {} {}: {}", event.resolved() ? "resolved" : "raised", event.id(), event.text());
+        if (muted(event.id())) {
+            return;
+        }
         if (event.resolved()) {
             notify("Résolu : " + event.text(), "low", "white_check_mark");
         } else {

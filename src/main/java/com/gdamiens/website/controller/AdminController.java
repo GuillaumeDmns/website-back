@@ -6,6 +6,7 @@ import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.client.PrimCircuitBreaker;
 import com.gdamiens.website.configuration.Settings;
 import com.gdamiens.website.controller.object.v2.LineTraffic;
+import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.NetworkVehicleFeed;
 import com.gdamiens.website.service.RefreshTokenService;
@@ -17,6 +18,7 @@ import com.gdamiens.website.supervision.LogJournal;
 import com.gdamiens.website.supervision.TaskJournal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -172,6 +174,35 @@ public class AdminController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public Alerts.State getAlerts() {
         return alerts.state();
+    }
+
+    /** @param hours null: until the alert is resolved */
+    public record AlertMute(String id, Integer hours) {
+    }
+
+    @PostMapping("/actions/alert-mute")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Mutes an alert: not pushed to the phone for [hours] (1 to 168), or until resolved without hours; kept across restarts",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public Alerts.State muteAlert(@RequestBody AlertMute body, Principal principal) {
+        if (body.hours() != null && (body.hours() < 1 || body.hours() > 168)) {
+            throw new CustomException("hours goes from 1 to 168", HttpStatus.BAD_REQUEST, "invalid_mute");
+        }
+        Alerts.State state = alerts.mute(body.id(), body.hours() == null ? null : Duration.ofHours(body.hours()));
+        securityEvents.adminAction(principal.getName(), "alert-mute", body.hours(), null);
+        return state;
+    }
+
+    public record AlertId(String id) {
+    }
+
+    @PostMapping("/actions/alert-unmute")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Pushes a muted alert to the phone again", security = @SecurityRequirement(name = "Auth. Token"))
+    public Alerts.State unmuteAlert(@RequestBody AlertId body, Principal principal) {
+        Alerts.State state = alerts.unmute(body.id());
+        securityEvents.adminAction(principal.getName(), "alert-unmute", null, null);
+        return state;
     }
 
     @PostMapping("/actions/alerts-test")

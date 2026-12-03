@@ -4,24 +4,38 @@ import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.FakeServer.Response;
 import com.gdamiens.website.support.IntegrationTest;
 import com.gdamiens.website.supervision.Alerts;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
+
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** What needs an admin's look, pushed to ntfy (the tests' FakeServer) once found twice in a row */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AlertsIT extends IntegrationTest {
 
     @Autowired
     private Alerts alerts;
 
-    @Test
-    void raisesASiteDownOnceFoundTwiceAndPushesIt() {
+    /** The sites are checked at most once a minute: the same answers for every test, whichever comes first */
+    @BeforeEach
+    void sites() {
         EXTERNAL.on("/site/", Response.json("{}"));
         EXTERNAL.on("/site/down", Response.status(503));
+    }
+
+    /** First: the other tests' checks raise the site down too, and the requests ntfy got are forgotten after each test */
+    @Test
+    @Order(1)
+    void raisesASiteDownOnceFoundTwiceAndPushesIt() {
         EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
-        int pushed = EXTERNAL.requests("/ntfy/admin-topic").size();
 
         alerts.check();
         alerts.check();
@@ -36,12 +50,64 @@ class AlertsIT extends IntegrationTest {
         assertThat(state.path("notifies").asBoolean()).isTrue();
         assertThat(state.path("history").values().stream().map(event -> event.path("id").asString())).contains(down.path("id").asString());
         // Pushed with the admin's link, once
-        assertThat(EXTERNAL.requests("/ntfy/admin-topic").subList(pushed, EXTERNAL.requests("/ntfy/admin-topic").size()))
-            .anySatisfy(request -> {
+        assertThat(EXTERNAL.requests("/ntfy/admin-topic")).filteredOn(request -> request.body().endsWith("/site/down répond 503"))
+            .singleElement().satisfies(request -> {
                 assertThat(request.method()).isEqualTo("POST");
                 assertThat(request.header("Priority")).isEqualTo("high");
                 assertThat(request.header("Click")).isEqualTo("https://admin.guillaumedamiens.com/");
             });
+    }
+
+    @Test
+    void aMutedAlertIsRaisedAndResolvedWithoutPushingIt() {
+        EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
+        Api admin = admin().api();
+        admin.post("/api/admin/actions/logs-clear");
+        alerts.check();
+        alerts.check();
+        int pushed = EXTERNAL.requests("/ntfy/admin-topic").size();
+        try {
+            for (int i = 0; i < Alerts.ERRORS_PER_HOUR; i++) {
+                LoggerFactory.getLogger(AlertsIT.class).error("Failure {} of the test", i);
+            }
+            assertThat(alerts.check().alerts().stream().map(Alerts.Alert::id)).contains("logs");
+            JsonNode muted = admin.post("/api/admin/actions/alert-mute", Map.of("id", "logs")).json();
+            assertThat(muted.path("mutes").values().stream().map(mute -> mute.path("id").asString())).contains("logs");
+            alerts.check();
+
+            JsonNode state = admin.get("/api/admin/alerts").json();
+            JsonNode alert = state.path("alerts").values().stream().filter(found -> "logs".equals(found.path("id").asString()))
+                .findFirst().orElseThrow();
+            assertThat(alert.path("mute").path("until").isNull()).isTrue();
+            // Raised and in the history, but not on the phone
+            assertThat(state.path("raised").values().stream().map(JsonNode::asString)).contains("logs");
+
+            admin.post("/api/admin/actions/logs-clear");
+            alerts.check();
+            alerts.check();
+            // Resolved: the mute until then is gone
+            assertThat(admin.get("/api/admin/alerts").json().path("mutes").values().stream().map(mute -> mute.path("id").asString()))
+                .doesNotContain("logs");
+            assertThat(EXTERNAL.requests("/ntfy/admin-topic").subList(pushed, EXTERNAL.requests("/ntfy/admin-topic").size()))
+                .noneSatisfy(request -> assertThat(request.body()).contains("erreurs journalisées"));
+        } finally {
+            admin.post("/api/admin/actions/alert-unmute", Map.of("id", "logs"));
+            admin.post("/api/admin/actions/logs-clear");
+        }
+    }
+
+    @Test
+    void refusesAMuteTooLong() {
+        Api admin = admin().api();
+
+        assertThat(admin.post("/api/admin/actions/alert-mute", Map.of("id", "disk", "hours", 200)).json().path("code").asString())
+            .isEqualTo("invalid_mute");
+        JsonNode day = admin.post("/api/admin/actions/alert-mute", Map.of("id", "disk", "hours", 24)).json();
+        assertThat(day.path("mutes").values().stream().filter(mute -> "disk".equals(mute.path("id").asString())).findFirst().orElseThrow()
+            .path("until").isNull()).isFalse();
+        assertThat(admin.post("/api/admin/actions/alert-unmute", Map.of("id", "disk")).json().path("mutes").values().stream()
+            .map(mute -> mute.path("id").asString())).doesNotContain("disk");
+        assertThat(guest().post("/api/admin/actions/alert-mute", Map.of("id", "disk")).status()).isEqualTo(403);
     }
 
     @Test
