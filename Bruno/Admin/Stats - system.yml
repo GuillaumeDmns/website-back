@@ -10,7 +10,7 @@ http:
 
 docs:
   content: |-
-    Admin. JVM et machine : versions, uptime, CPU, mémoire, threads, GC, disque libre.
+    Admin. Serveur et machine : versions, uptime, CPU, mémoire (machine et JVM), disque libre.
   type: text/markdown
 
 settings:

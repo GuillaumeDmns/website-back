@@ -31,7 +31,6 @@ import org.springframework.stereotype.Service;
 
 import javax.net.ssl.SSLSession;
 import java.io.File;
-import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryUsage;
 import java.net.URI;
@@ -176,11 +175,11 @@ public class AdminStatsService {
      * @param version     the release running ({@link AppVersion}: the git tag's vX.Y.Z, "dev" otherwise)
      * @param builtAt     when the running jar was built (null without build information, e.g. from the IDE)
      * @param diskFree    free space where the GTFS import builds the new schema (temporary directory)
-     * @param processCpu  share of the machine's CPU used by the JVM (0-1, null when unknown)
+     * @param systemCpu   share of the machine's CPU in use (0-1, null when unknown)
+     * @param heapUsed    the server's own memory (JVM heap): what runs out first
      */
     public record SystemInfo(String version, String java, String springBoot, Instant builtAt, Instant startedAt, long uptimeSeconds, int processors,
-                             Double processCpu, Double systemCpu, Double loadAverage, long heapUsed, long heapMax, long nonHeapUsed,
-                             Long memoryTotal, Long memoryFree, int threads, int peakThreads, long gcCount, long gcMillis,
+                             Double systemCpu, Double loadAverage, long heapUsed, long heapMax, Long memoryTotal, Long memoryFree,
                              long diskFree, long diskTotal) {
     }
 
@@ -296,21 +295,11 @@ public class AdminStatsService {
 
     public SystemInfo system() {
         var runtime = ManagementFactory.getRuntimeMXBean();
-        var memory = ManagementFactory.getMemoryMXBean();
-        var threads = ManagementFactory.getThreadMXBean();
-        MemoryUsage heap = memory.getHeapMemoryUsage();
-        long gcCount = 0;
-        long gcMillis = 0;
-        for (GarbageCollectorMXBean gc : ManagementFactory.getGarbageCollectorMXBeans()) {
-            gcCount += Math.max(gc.getCollectionCount(), 0);
-            gcMillis += Math.max(gc.getCollectionTime(), 0);
-        }
-        Double processCpu = null;
+        MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
         Double systemCpu = null;
         Long memoryTotal = null;
         Long memoryFree = null;
         if (ManagementFactory.getOperatingSystemMXBean() instanceof com.sun.management.OperatingSystemMXBean os) {
-            processCpu = ratio(os.getProcessCpuLoad());
             systemCpu = ratio(os.getCpuLoad());
             memoryTotal = os.getTotalMemorySize();
             memoryFree = os.getFreeMemorySize();
@@ -320,8 +309,7 @@ public class AdminStatsService {
         BuildProperties build = buildProperties.getIfAvailable();
         return new SystemInfo(appVersion.get(), Runtime.version().toString(), SpringBootVersion.getVersion(), build == null ? null : build.getTime(),
             Instant.ofEpochMilli(runtime.getStartTime()), runtime.getUptime() / 1000, Runtime.getRuntime().availableProcessors(),
-            processCpu, systemCpu, load < 0 ? null : load, heap.getUsed(), heap.getMax(), memory.getNonHeapMemoryUsage().getUsed(),
-            memoryTotal, memoryFree, threads.getThreadCount(), threads.getPeakThreadCount(), gcCount, gcMillis, disk.getUsableSpace(),
+            systemCpu, load < 0 ? null : load, heap.getUsed(), heap.getMax(), memoryTotal, memoryFree, disk.getUsableSpace(),
             disk.getTotalSpace());
     }
 
