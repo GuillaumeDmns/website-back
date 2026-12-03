@@ -143,4 +143,24 @@ class AdminIT extends IntegrationTest {
         assertThat(cleanup.path("running").asBoolean()).isFalse();
         assertThat(guest().get("/api/admin/tasks").status()).isEqualTo(403);
     }
+
+    @Test
+    void showsTheWarningsAndErrorsLoggedUntilCleared() {
+        Api admin = admin().api();
+        // The tests' stop zones answer 404 at startup: "Stop towns unavailable..."
+        JsonNode logs = admin.get("/api/admin/logs").json();
+        assertThat(logs.path("since").isNull()).isFalse();
+        assertThat(logs.path("perHour").isArray()).isTrue();
+        logs.path("entries").values().forEach(entry -> {
+            assertThat(entry.path("level").asString()).isIn("WARN", "ERROR");
+            assertThat(entry.path("count").asLong()).isPositive();
+        });
+
+        JsonNode cleared = admin.post("/api/admin/actions/logs-clear").json();
+
+        assertThat(cleared.path("count").asInt()).isGreaterThanOrEqualTo(0);
+        assertThat(admin.get("/api/admin/logs").json().path("since").asString()).isNotEqualTo(logs.path("since").asString());
+        assertThat(guest().get("/api/admin/logs").status()).isEqualTo(403);
+        assertThat(guest().post("/api/admin/actions/logs-clear").status()).isEqualTo(403);
+    }
 }

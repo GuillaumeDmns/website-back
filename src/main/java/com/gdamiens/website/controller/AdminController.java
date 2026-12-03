@@ -9,6 +9,7 @@ import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.RefreshTokenService;
 import com.gdamiens.website.service.StopSearch;
 import com.gdamiens.website.service.TrafficService;
+import com.gdamiens.website.supervision.LogJournal;
 import com.gdamiens.website.supervision.TaskJournal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -49,10 +50,13 @@ public class AdminController {
 
     private final TaskJournal taskJournal;
 
+    private final LogJournal logJournal;
+
     public AdminController(ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker, GtfsImportRepository gtfsImportRepository,
                            TrafficService trafficService, StopSearch stopSearch, RefreshTokenService refreshTokenService,
-                           SecurityEvents securityEvents, TaskJournal taskJournal) {
+                           SecurityEvents securityEvents, TaskJournal taskJournal, LogJournal logJournal) {
         this.taskJournal = taskJournal;
+        this.logJournal = logJournal;
         this.securityEvents = securityEvents;
         this.apiQuota = apiQuota;
         this.circuitBreaker = circuitBreaker;
@@ -113,6 +117,14 @@ public class AdminController {
         return taskJournal.tasks();
     }
 
+    @GetMapping("/logs")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Warnings and errors logged since the start or the last clearing, grouped (logger, pattern, exception, place in the code) and per hour over 48 h",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public LogJournal.Logs getLogs() {
+        return logJournal.logs();
+    }
+
     /** What an action did: when, and how much (disruptions fetched, stop areas indexed, sessions deleted...) */
     public record ActionResult(Instant at, Integer count) {
     }
@@ -157,6 +169,14 @@ public class AdminController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public ActionResult cleanUpSessions(Principal principal) {
         return run(principal, "sessions-cleanup", () -> new ActionResult(Instant.now(), refreshTokenService.deleteObsoleteTokens()));
+    }
+
+    @PostMapping("/actions/logs-clear")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Forgets the warnings and errors logged so far (GET /api/admin/logs), once read",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public ActionResult clearLogs(Principal principal) {
+        return run(principal, "logs-clear", () -> new ActionResult(Instant.now(), logJournal.clear()));
     }
 
     /** Runs an action, recorded in the server's journal of admin actions whatever its outcome */
