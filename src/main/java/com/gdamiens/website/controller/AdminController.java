@@ -9,6 +9,7 @@ import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.RefreshTokenService;
 import com.gdamiens.website.service.StopSearch;
 import com.gdamiens.website.service.TrafficService;
+import com.gdamiens.website.supervision.TaskJournal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -46,9 +47,12 @@ public class AdminController {
 
     private final SecurityEvents securityEvents;
 
+    private final TaskJournal taskJournal;
+
     public AdminController(ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker, GtfsImportRepository gtfsImportRepository,
                            TrafficService trafficService, StopSearch stopSearch, RefreshTokenService refreshTokenService,
-                           SecurityEvents securityEvents) {
+                           SecurityEvents securityEvents, TaskJournal taskJournal) {
+        this.taskJournal = taskJournal;
         this.securityEvents = securityEvents;
         this.apiQuota = apiQuota;
         this.circuitBreaker = circuitBreaker;
@@ -99,6 +103,14 @@ public class AdminController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public Traffic getTraffic() {
         return new Traffic(trafficService.snapshotTime().orElse(null), trafficService.currentTraffic().orElse(List.of()));
+    }
+
+    @GetMapping("/tasks")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Background tasks since the start: runs, failures, last run and its duration, last success, last failure and its error",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public List<TaskJournal.TaskState> getTasks() {
+        return taskJournal.tasks();
     }
 
     /** What an action did: when, and how much (disruptions fetched, stop areas indexed, sessions deleted...) */

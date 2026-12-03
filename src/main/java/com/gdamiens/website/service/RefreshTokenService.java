@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.model.RefreshToken;
 import com.gdamiens.website.model.User;
 import com.gdamiens.website.repository.RefreshTokenRepository;
@@ -31,7 +32,10 @@ public class RefreshTokenService {
 
     private final SecurityEvents securityEvents;
 
-    public RefreshTokenService(RefreshTokenRepository refreshTokenRepository, SecurityEvents securityEvents) {
+    private final TaskJournal tasks;
+
+    public RefreshTokenService(RefreshTokenRepository refreshTokenRepository, SecurityEvents securityEvents, TaskJournal tasks) {
+        this.tasks = tasks;
         this.refreshTokenRepository = refreshTokenRepository;
         this.securityEvents = securityEvents;
     }
@@ -100,9 +104,11 @@ public class RefreshTokenService {
     @Scheduled(cron = "0 0 4 * * *", zone = "Europe/Paris")
     @Transactional
     public int deleteObsoleteTokens() {
-        // Revoked tokens are kept a few days to detect their reuse
-        int deleted = refreshTokenRepository.deleteObsolete(OffsetDateTime.now().minusDays(7));
-        LOGGER.info("Deleted {} obsolete refresh tokens", deleted);
-        return deleted;
+        return tasks.run("sessions-cleanup", () -> {
+            // Revoked tokens are kept a few days to detect their reuse
+            int deleted = refreshTokenRepository.deleteObsolete(OffsetDateTime.now().minusDays(7));
+            LOGGER.info("Deleted {} obsolete refresh tokens", deleted);
+            return deleted;
+        });
     }
 }

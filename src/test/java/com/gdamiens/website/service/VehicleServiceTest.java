@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.client.PrimRealtimeClient;
@@ -97,7 +98,7 @@ class VehicleServiceTest {
 
     private final VehiclePacing pacing = new VehiclePacing(new ApiQuota(new ApplicationProperties(), clock), clock);
 
-    private final NetworkVehicleFeed networkFeed = new NetworkVehicleFeed(prim, pacing, clock, new ApplicationProperties());
+    private final NetworkVehicleFeed networkFeed = new NetworkVehicleFeed(prim, pacing, clock, new ApplicationProperties(), new TaskJournal(clock));
 
     private final VehicleService service = new VehicleService(prim, networkService, networkRepository, trafficService, pacing, networkFeed);
 

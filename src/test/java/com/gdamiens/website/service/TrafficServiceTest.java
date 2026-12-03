@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.client.DisruptionsClient;
 import com.gdamiens.website.client.ElevatorClient;
 import com.gdamiens.website.controller.object.v2.Disruption;
@@ -208,7 +209,8 @@ class TrafficServiceTest {
         when(disruptionsClient.getDisruptions()).thenReturn(Fixtures.json("prim/disruptions_bulk.json"));
         NetworkRepository networkRepository = mock(NetworkRepository.class);
         when(networkRepository.findStopAreasOfQuays(any())).thenReturn(Map.of("IDFM:1003", "IDFM:70001"));
-        TrafficService service = new TrafficService(disruptionsClient, mock(ElevatorClient.class), mock(NetworkService.class), networkRepository);
+        TrafficService service = new TrafficService(disruptionsClient, mock(ElevatorClient.class), mock(NetworkService.class), networkRepository,
+            new TaskJournal(java.time.Clock.systemUTC()));
 
         assertThat(service.getLineDisruptions("C02000")).extracting(Disruption::id)
             .containsExactly("chatelet-bus-stop-closed", "bus-38-delays", "bus-network-info");
@@ -221,7 +223,7 @@ class TrafficServiceTest {
         DisruptionsClient disruptionsClient = mock(DisruptionsClient.class);
         when(disruptionsClient.getDisruptions()).thenThrow(new IllegalStateException("PRIM is down"));
         TrafficService service = new TrafficService(disruptionsClient, mock(ElevatorClient.class), mock(NetworkService.class),
-            mock(NetworkRepository.class));
+            mock(NetworkRepository.class), new TaskJournal(java.time.Clock.systemUTC()));
 
         assertThat(service.getClosedStops("C02000")).isEmpty();
     }
@@ -260,7 +262,8 @@ class TrafficServiceTest {
         when(elevatorClient.getElevators()).thenThrow(new IllegalStateException("Opendatasoft is down"));
         NetworkRepository networkRepository = mock(NetworkRepository.class);
         when(networkRepository.findStopAreasOfQuays(any())).thenReturn(Map.of("IDFM:1003", "IDFM:70001"));
-        TrafficService service = new TrafficService(disruptionsClient, elevatorClient, mock(NetworkService.class), networkRepository);
+        TrafficService service = new TrafficService(disruptionsClient, elevatorClient, mock(NetworkService.class), networkRepository,
+            new TaskJournal(java.time.Clock.systemUTC()));
         StopAreaDetail chatelet = new StopAreaDetail("IDFM:70001", "Châtelet", 48.8584, 2.3470, (short) 0, List.of(), List.of(), List.of(), List.of());
 
         assertThat(service.getStopDisruptions(chatelet)).extracting(Disruption::id).containsExactly("chatelet-bus-stop-closed");

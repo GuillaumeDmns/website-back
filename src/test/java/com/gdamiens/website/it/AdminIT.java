@@ -127,4 +127,20 @@ class AdminIT extends IntegrationTest {
             .findFirst().orElseThrow()
             .path("calls").asInt();
     }
+
+    @Test
+    void journalsTheBackgroundTasks() {
+        Api admin = admin().api();
+        admin.post("/api/admin/actions/sessions-cleanup");
+
+        JsonNode tasks = admin.get("/api/admin/tasks").json();
+
+        JsonNode cleanup = tasks.values().stream().filter(task -> "sessions-cleanup".equals(task.path("task").asString()))
+            .findFirst().orElseThrow();
+        assertThat(cleanup.path("runs").asLong()).isGreaterThanOrEqualTo(1);
+        assertThat(cleanup.path("failures").asLong()).isZero();
+        assertThat(cleanup.path("lastSuccess").isNull()).isFalse();
+        assertThat(cleanup.path("running").asBoolean()).isFalse();
+        assertThat(guest().get("/api/admin/tasks").status()).isEqualTo(403);
+    }
 }

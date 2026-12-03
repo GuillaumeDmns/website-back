@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.client.DisruptionsClient;
 import com.gdamiens.website.client.ElevatorClient;
 import com.gdamiens.website.controller.object.v2.Disruption;
@@ -97,7 +98,7 @@ public class TrafficService {
     private final Refreshed<Map<String, List<Disruption>>> elevators;
 
     public TrafficService(DisruptionsClient disruptionsClient, ElevatorClient elevatorClient, NetworkService networkService,
-                          NetworkRepository networkRepository) {
+                          NetworkRepository networkRepository, TaskJournal tasks) {
         this.networkService = networkService;
         StopLookup stops = new StopLookup() {
             @Override
@@ -117,17 +118,17 @@ public class TrafficService {
                 return networkService.getLineDetail(lineId).flatMap(detail -> stopsBetween(detail, fromId, toId));
             }
         };
-        this.traffic = new Refreshed<>("traffic", TRAFFIC_MAX_AGE, () -> {
+        this.traffic = new Refreshed<>("traffic", TRAFFIC_MAX_AGE, () -> tasks.run("traffic", () -> {
             Snapshot loaded = parse(disruptionsClient.getDisruptions(), stops, Instant.now());
             log.info("Loaded {} disruptions on {} lines and {} stop areas", loaded.disruptionCount(), loaded.lineDisruptions().size(),
                 loaded.stopDisruptions().size());
             return loaded;
-        }, null);
-        this.elevators = new Refreshed<>("elevators", ELEVATORS_MAX_AGE, () -> {
+        }), null);
+        this.elevators = new Refreshed<>("elevators", ELEVATORS_MAX_AGE, () -> tasks.run("elevators", () -> {
             Map<String, List<Disruption>> loaded = parseElevators(elevatorClient.getElevators());
             log.info("{} elevators out of order in {} stop areas", loaded.values().stream().mapToInt(List::size).sum(), loaded.size());
             return loaded;
-        }, Map.of());
+        }), Map.of());
     }
 
     /**

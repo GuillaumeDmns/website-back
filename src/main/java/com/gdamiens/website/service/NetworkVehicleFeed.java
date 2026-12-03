@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
 import com.gdamiens.website.configuration.ApplicationProperties;
@@ -59,6 +60,8 @@ public class NetworkVehicleFeed {
 
     private final boolean enabled;
 
+    private final TaskJournal tasks;
+
     private final ReentrantLock reading = new ReentrantLock();
 
     private volatile Snapshot snapshot;
@@ -67,7 +70,8 @@ public class NetworkVehicleFeed {
     private volatile Instant attempted;
 
     public NetworkVehicleFeed(PrimRealtimeClient primRealtimeClient, VehiclePacing pacing, Clock clock,
-                              ApplicationProperties applicationProperties) {
+                              ApplicationProperties applicationProperties, TaskJournal tasks) {
+        this.tasks = tasks;
         this.primRealtimeClient = primRealtimeClient;
         this.pacing = pacing;
         this.clock = clock;
@@ -105,16 +109,21 @@ public class NetworkVehicleFeed {
             return;
         }
         try {
-            Instant start = clock.instant();
-            attempted = start;
-            Map<String, byte[]> lines = primRealtimeClient.getNetworkVehicleJourneys();
-            Instant at = clock.instant();
-            snapshot = new Snapshot(at, Map.copyOf(lines));
-            pacing.networkRead(at, lines.keySet());
-            log.info("Network vehicle journeys read in {} ms: {} lines", Duration.between(start, at).toMillis(), lines.size());
-        } catch (RuntimeException e) {
-            // Quota used up, PRIM down or an unreadable answer: lines are asked alone once the snapshot is too old
-            log.warn("Network vehicle journeys not read: {}", e.getMessage());
+            tasks.run("vehicles-network", () -> {
+                try {
+                    Instant start = clock.instant();
+                    attempted = start;
+                    Map<String, byte[]> lines = primRealtimeClient.getNetworkVehicleJourneys();
+                    Instant at = clock.instant();
+                    snapshot = new Snapshot(at, Map.copyOf(lines));
+                    pacing.networkRead(at, lines.keySet());
+                    log.info("Network vehicle journeys read in {} ms: {} lines", Duration.between(start, at).toMillis(), lines.size());
+                } catch (RuntimeException e) {
+                    // Quota used up, PRIM down or an unreadable answer: lines are asked alone once the snapshot is too old
+                    tasks.failed(e);
+                    log.warn("Network vehicle journeys not read: {}", e.getMessage());
+                }
+            });
         } finally {
             reading.unlock();
         }

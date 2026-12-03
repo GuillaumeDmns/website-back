@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.model.RefreshToken;
 import com.gdamiens.website.model.User;
 import com.gdamiens.website.repository.RefreshTokenRepository;
@@ -25,7 +26,7 @@ class RefreshTokenServiceTest {
 
     private final SecurityEvents events = new SecurityEvents(Clock.systemUTC());
 
-    private final RefreshTokenService service = new RefreshTokenService(repository, events);
+    private final RefreshTokenService service = new RefreshTokenService(repository, events, new TaskJournal(java.time.Clock.systemUTC()));
 
     private final User user = mock(User.class);
 
