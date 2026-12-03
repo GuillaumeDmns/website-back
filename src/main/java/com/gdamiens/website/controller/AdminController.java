@@ -10,6 +10,7 @@ import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.RefreshTokenService;
 import com.gdamiens.website.service.StopSearch;
 import com.gdamiens.website.service.TrafficService;
+import com.gdamiens.website.supervision.Alerts;
 import com.gdamiens.website.supervision.LogJournal;
 import com.gdamiens.website.supervision.TaskJournal;
 import io.swagger.v3.oas.annotations.Operation;
@@ -60,11 +61,14 @@ public class AdminController {
 
     private final Settings settings;
 
+    private final Alerts alerts;
+
     public AdminController(ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker, GtfsImportRepository gtfsImportRepository,
                            TrafficService trafficService, StopSearch stopSearch, RefreshTokenService refreshTokenService,
                            SecurityEvents securityEvents, TaskJournal taskJournal, LogJournal logJournal,
-                           Settings settings) {
+                           Settings settings, Alerts alerts) {
         this.settings = settings;
+        this.alerts = alerts;
         this.taskJournal = taskJournal;
         this.logJournal = logJournal;
         this.securityEvents = securityEvents;
@@ -133,6 +137,22 @@ public class AdminController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public LogJournal.Logs getLogs() {
         return logJournal.logs();
+    }
+
+    @GetMapping("/alerts")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "What needs a look now (worked out every minute), the alerts raised (two checks in a row) and the last raised and resolved ones",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public Alerts.State getAlerts() {
+        return alerts.state();
+    }
+
+    @PostMapping("/actions/alerts-test")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Pushes a test notification to ntfy (count 1 when ntfy took it, 0 otherwise or without ntfy)",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public ActionResult testAlerts(Principal principal) {
+        return run(principal, "alerts-test", () -> new ActionResult(Instant.now(), alerts.sendTest() ? 1 : 0));
     }
 
     @GetMapping("/settings")

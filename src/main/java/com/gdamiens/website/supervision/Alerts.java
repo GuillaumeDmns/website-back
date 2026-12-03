@@ -1,0 +1,408 @@
+package com.gdamiens.website.supervision;
+
+import com.gdamiens.website.client.ApiQuota;
+import com.gdamiens.website.client.PrimCircuitBreaker;
+import com.gdamiens.website.configuration.ApplicationProperties;
+import com.gdamiens.website.model.GtfsImport;
+import com.gdamiens.website.repository.AdminStatsRepository;
+import com.gdamiens.website.repository.GtfsImportRepository;
+import com.gdamiens.website.security.SecurityEvents;
+import com.gdamiens.website.service.AdminStatsService;
+import com.gdamiens.website.service.GtfsImportService;
+import com.gdamiens.website.utils.ParisTime;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * What needs an admin's look, worked out every minute from the state of the service (the thresholds website-admin
+ * showed): GTFS, PRIM circuits and quotas, sites and certificates, disk and memory, security, failing tasks, errors
+ * logged. An alert present at two checks in a row is raised (pushed to ntfy when {@code application.alerts.ntfy-url}
+ * is set), and resolved once absent at two checks in a row: a single missed check notifies nobody. The raised alerts
+ * and the last {@link #HISTORY} events live in memory.
+ */
+@Component
+public class Alerts {
+
+    private static final Logger log = LoggerFactory.getLogger(Alerts.class);
+
+    static final int HISTORY = 100;
+
+    /** Checks in a row before an alert is raised or resolved */
+    static final int STREAK = 2;
+
+    static final Duration GTFS_MAX_AGE = Duration.ofHours(26);
+
+    static final long GTFS_MIN_FREE_DISK = 6L * 1024 * 1024 * 1024;
+
+    /** Errors logged in the last hour that make an alert */
+    static final int ERRORS_PER_HOUR = 5;
+
+    /** Refusals of a kind a day that make an alert (website-admin's SECURITY_EVENT_THRESHOLD) */
+    static final int SECURITY_EVENTS_PER_DAY = 20;
+
+    private static final Duration PUBLISHED_VERSION_MAX_AGE = Duration.ofMinutes(15);
+
+    static final Map<ApiQuota.Api, String> API_LABELS = Map.of(
+        ApiQuota.Api.STOP_MONITORING, "Prochains passages",
+        ApiQuota.Api.ESTIMATED_TIMETABLE, "Véhicules",
+        ApiQuota.Api.NAVITIA, "Calculateur Navitia",
+        ApiQuota.Api.DISRUPTIONS_BULK, "Info trafic");
+
+    static final Map<SecurityEvents.Kind, String> SECURITY_LABELS = Map.of(
+        SecurityEvents.Kind.GOOGLE_TOKEN_REFUSED, "Connexions Google refusées",
+        SecurityEvents.Kind.REFRESH_TOKEN_REFUSED, "Sessions refusées",
+        SecurityEvents.Kind.REFRESH_TOKEN_REUSED, "Sessions réutilisées (probablement volées)",
+        SecurityEvents.Kind.API_TOKEN_REFUSED, "Jetons d'API refusés",
+        SecurityEvents.Kind.JWT_REFUSED, "Jetons d'accès falsifiés",
+        SecurityEvents.Kind.ACCESS_DENIED, "Accès refusés",
+        SecurityEvents.Kind.AUTH_RATE_LIMITED, "Connexions limitées");
+
+    static final Map<String, String> TASK_LABELS = Map.ofEntries(
+        Map.entry("gtfs-watch", "la surveillance du GTFS"),
+        Map.entry("vehicles-network", "les véhicules du réseau"),
+        Map.entry("traffic", "l'info trafic"),
+        Map.entry("elevators", "les ascenseurs"),
+        Map.entry("pages-log", "la lecture du journal des pages"),
+        Map.entry("quota-save", "l'enregistrement des quotas"),
+        Map.entry("usage-close-days", "la clôture des statistiques du jour"),
+        Map.entry("sessions-cleanup", "la purge des sessions"),
+        Map.entry("sites-check", "la vérification des sites"));
+
+    /**
+     * @param id    stable ({@code site-down:https://…}): the same problem keeps it from check to check
+     * @param kind  {@code gtfs}, {@code prim}, {@code quota}, {@code site}, {@code certificate}, {@code machine},
+     *              {@code security}, {@code task}, {@code logs}: the page that tells more
+     * @param since first check that found it, of this streak
+     */
+    public record Alert(String id, String kind, String tone, String text, Instant since) {
+    }
+
+    /** @param resolved the alert is gone, else raised */
+    public record Event(Instant at, String id, String tone, String text, boolean resolved) {
+    }
+
+    /**
+     * @param alerts   what is wrong now, worst first
+     * @param raised   the ids raised (found at {@link #STREAK} checks in a row) and not resolved
+     * @param notifies whether raised and resolved alerts are pushed to ntfy
+     */
+    public record State(Instant checkedAt, List<Alert> alerts, Set<String> raised, List<Event> history, boolean notifies) {
+    }
+
+    private record Found(String id, String kind, String tone, String text) {
+    }
+
+    private final GtfsImportRepository gtfsImportRepository;
+
+    private final GtfsImportService gtfsImportService;
+
+    private final PrimCircuitBreaker circuitBreaker;
+
+    private final ApiQuota apiQuota;
+
+    private final AdminStatsService adminStatsService;
+
+    private final AdminStatsRepository adminStatsRepository;
+
+    private final TaskJournal taskJournal;
+
+    private final LogJournal logJournal;
+
+    private final ApplicationProperties.Alerts settings;
+
+    private final Clock clock;
+
+    private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    private final Map<String, Instant> since = new HashMap<>();
+
+    private final Map<String, Integer> present = new HashMap<>();
+
+    private final Map<String, Integer> absent = new HashMap<>();
+
+    private final Map<String, Found> raised = new LinkedHashMap<>();
+
+    private final Deque<Event> history = new ArrayDeque<>();
+
+    private List<Alert> current = List.of();
+
+    private Instant checkedAt;
+
+    private Instant publishedAt;
+
+    private Instant published;
+
+    public Alerts(GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, PrimCircuitBreaker circuitBreaker,
+                  ApiQuota apiQuota, AdminStatsService adminStatsService, AdminStatsRepository adminStatsRepository, TaskJournal taskJournal,
+                  LogJournal logJournal, ApplicationProperties properties, Clock clock) {
+        this.gtfsImportRepository = gtfsImportRepository;
+        this.gtfsImportService = gtfsImportService;
+        this.circuitBreaker = circuitBreaker;
+        this.apiQuota = apiQuota;
+        this.adminStatsService = adminStatsService;
+        this.adminStatsRepository = adminStatsRepository;
+        this.taskJournal = taskJournal;
+        this.logJournal = logJournal;
+        this.settings = properties.getAlerts();
+        this.clock = clock;
+    }
+
+    @Scheduled(initialDelay = 90, fixedDelay = 60, timeUnit = TimeUnit.SECONDS)
+    public void scheduledCheck() {
+        taskJournal.run("alerts", this::check);
+    }
+
+    /** Works out what is wrong now, raises and resolves alerts */
+    public synchronized State check() {
+        Instant now = clock.instant();
+        List<Found> found = find(now);
+        Map<String, Found> byId = new LinkedHashMap<>();
+        found.forEach(alert -> byId.putIfAbsent(alert.id(), alert));
+
+        for (Found alert : byId.values()) {
+            since.putIfAbsent(alert.id(), now);
+            absent.remove(alert.id());
+            int streak = present.merge(alert.id(), 1, Integer::sum);
+            Found before = raised.get(alert.id());
+            if (streak >= STREAK && (before == null || !before.tone().equals(alert.tone()) && "bad".equals(alert.tone()))) {
+                raised.put(alert.id(), alert);
+                event(new Event(now, alert.id(), alert.tone(), alert.text(), false));
+            } else if (before != null) {
+                raised.put(alert.id(), alert);
+            }
+        }
+        for (String id : List.copyOf(present.keySet())) {
+            if (!byId.containsKey(id)) {
+                present.remove(id);
+                since.remove(id);
+            }
+        }
+        for (String id : List.copyOf(raised.keySet())) {
+            if (!byId.containsKey(id) && absent.merge(id, 1, Integer::sum) >= STREAK) {
+                Found gone = raised.remove(id);
+                absent.remove(id);
+                event(new Event(now, id, gone.tone(), gone.text(), true));
+            }
+        }
+        current = byId.values().stream()
+            .map(alert -> new Alert(alert.id(), alert.kind(), alert.tone(), alert.text(), since.get(alert.id())))
+            .sorted(Comparator.comparing((Alert alert) -> "bad".equals(alert.tone()) ? 0 : 1))
+            .toList();
+        checkedAt = now;
+        return state();
+    }
+
+    /** The last check, a new one when the last is over a minute old (the tests, without scheduling) */
+    public synchronized State state() {
+        if (checkedAt == null || checkedAt.isBefore(clock.instant().minus(Duration.ofMinutes(1)))) {
+            return check();
+        }
+        return new State(checkedAt, current, Set.copyOf(raised.keySet()), List.copyOf(history), !settings.getNtfyUrl().isBlank());
+    }
+
+    /**
+     * Sends a notification to check that they arrive
+     *
+     * @return whether ntfy took it
+     */
+    public boolean sendTest() {
+        return notify("Notification de test de l'administration : les alertes arriveront ici.", "default", "test_tube");
+    }
+
+    private void event(Event event) {
+        history.addFirst(event);
+        while (history.size() > HISTORY) {
+            history.removeLast();
+        }
+        log.info("Alert {} {}: {}", event.resolved() ? "resolved" : "raised", event.id(), event.text());
+        if (event.resolved()) {
+            notify("Résolu : " + event.text(), "low", "white_check_mark");
+        } else {
+            notify(event.text(), "bad".equals(event.tone()) ? "high" : "default", "bad".equals(event.tone()) ? "rotating_light" : "warning");
+        }
+    }
+
+    private boolean notify(String text, String priority, String tags) {
+        String url = settings.getNtfyUrl();
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        try {
+            HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(10))
+                .header("Title", "Administration")
+                .header("Priority", priority)
+                .header("Tags", tags)
+                .header("Click", settings.getAdminUrl())
+                .POST(HttpRequest.BodyPublishers.ofString(text, StandardCharsets.UTF_8));
+            if (!settings.getNtfyToken().isBlank()) {
+                request.header("Authorization", "Bearer " + settings.getNtfyToken());
+            }
+            HttpResponse<Void> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.discarding());
+            if (response.statusCode() >= 300) {
+                log.warn("Alert not pushed: ntfy answered {}", response.statusCode());
+                return false;
+            }
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception e) {
+            log.warn("Alert not pushed: {}", e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private List<Found> find(Instant now) {
+        List<Found> found = new ArrayList<>();
+        gtfs(now, found);
+        prim(found);
+        sites(now, found);
+        machine(found);
+        security(found);
+        tasks(found);
+        logs(now, found);
+        return found;
+    }
+
+    private void gtfs(Instant now, List<Found> found) {
+        GtfsImport success = gtfsImportRepository.findLastSuccess().orElse(null);
+        if (success == null || success.finishedAt() == null || success.finishedAt().plus(GTFS_MAX_AGE).isBefore(now)) {
+            found.add(new Found("gtfs-stale", "gtfs", "bad", "Aucun import GTFS réussi depuis plus de 26 h"));
+        }
+        gtfsImportRepository.findLast().filter(last -> GtfsImport.FAILED.equals(last.status())).ifPresent(last ->
+            found.add(new Found("gtfs-failed", "gtfs", "warn", "Le dernier import GTFS a échoué : "
+                + (last.error() == null ? "erreur inconnue" : last.error()))));
+        try {
+            LocalDate until = adminStatsRepository.calendar().until();
+            LocalDate today = LocalDate.ofInstant(now, ParisTime.ZONE);
+            if (until != null && ChronoUnit.DAYS.between(today, until) < 7) {
+                found.add(new Found("gtfs-calendar", "gtfs", "warn", "Les horaires du GTFS s'arrêtent le " + until));
+            }
+        } catch (RuntimeException e) {
+            // No GTFS yet: the stale import says it
+        }
+        if (publishedAt == null || publishedAt.isBefore(now.minus(PUBLISHED_VERSION_MAX_AGE))) {
+            published = gtfsImportService.publishedVersion().orElse(null);
+            publishedAt = now;
+        }
+        Instant imported = success == null ? null : success.feedDate();
+        if (published != null && imported != null && published.isAfter(imported) && published.isBefore(now.minus(Duration.ofHours(2)))) {
+            found.add(new Found("gtfs-not-imported", "gtfs", "warn", "Une version du GTFS publiée depuis plus de 2 h n'est pas importée"));
+        }
+    }
+
+    private void prim(List<Found> found) {
+        for (PrimCircuitBreaker.Status circuit : circuitBreaker.status()) {
+            String label = API_LABELS.getOrDefault(circuit.api(), circuit.api().name());
+            if (circuit.state() == PrimCircuitBreaker.State.OPEN) {
+                found.add(new Found("prim-open:" + circuit.api(), "prim", "bad", label + " (PRIM) ne répond plus"
+                    + (circuit.lastError() == null ? "" : " : " + circuit.lastError())));
+            }
+        }
+        for (ApiQuota.Usage quota : apiQuota.usage()) {
+            String label = API_LABELS.getOrDefault(quota.api(), quota.api().name());
+            double ratio = quota.limit() > 0 ? (double) quota.used() / quota.limit() : 0;
+            if (ratio >= 0.75) {
+                found.add(new Found("quota:" + quota.api(), "quota", ratio >= 0.9 ? "bad" : "warn",
+                    label + " : " + Math.round(ratio * 100) + " % du quota utilisable aujourd'hui"));
+            }
+            if (quota.guestLimit() > 0 && (double) quota.guestUsed() / quota.guestLimit() >= 0.9) {
+                found.add(new Found("guest-quota:" + quota.api(), "quota", "warn", label + " : la part des invités est presque épuisée"));
+            }
+        }
+    }
+
+    private void sites(Instant now, List<Found> found) {
+        for (AdminStatsService.SiteCheck site : adminStatsService.sites().sites()) {
+            String name = site.url().replaceFirst("^https?://", "").replaceFirst("/$", "");
+            if (site.status() == null) {
+                found.add(new Found("site-down:" + site.url(), "site", "bad", name + " ne répond pas"));
+            } else if (site.status() >= 400) {
+                found.add(new Found("site-status:" + site.url(), "site", site.status() >= 500 ? "bad" : "warn",
+                    name + " répond " + site.status()));
+            }
+            if (site.certificateExpiry() != null) {
+                long days = Duration.between(now, site.certificateExpiry()).toDays();
+                if (days < 21) {
+                    found.add(new Found("certificate:" + site.url(), "certificate", days < 7 ? "bad" : "warn",
+                        "Le certificat de " + name + " expire dans " + Math.max(0, days) + " jour" + (days > 1 ? "s" : "")));
+                }
+            }
+        }
+    }
+
+    private void machine(List<Found> found) {
+        AdminStatsService.SystemInfo system = adminStatsService.system();
+        if (system.diskFree() < GTFS_MIN_FREE_DISK) {
+            found.add(new Found("disk", "machine", "warn", "Moins de 6 Go libres sur le disque : l'import GTFS sera refusé"));
+        }
+        if (system.heapMax() > 0 && (double) system.heapUsed() / system.heapMax() >= 0.9) {
+            found.add(new Found("memory", "machine", "warn", "Mémoire de la JVM : "
+                + Math.round(100.0 * system.heapUsed() / system.heapMax()) + " % utilisée"));
+        }
+    }
+
+    private void security(List<Found> found) {
+        AdminStatsService.Security security = adminStatsService.security();
+        if (security.access().admins() > security.adminEmails()) {
+            found.add(new Found("admins", "security", "bad", security.access().admins() + " comptes administrateurs pour "
+                + security.adminEmails() + " adresse(s) prévue(s)"));
+        }
+        for (SecurityEvents.Count count : security.events()) {
+            if (count.today() == 0) {
+                continue;
+            }
+            String text = SECURITY_LABELS.getOrDefault(count.kind(), count.kind().name()) + " : " + count.today() + " aujourd'hui";
+            if (count.kind() == SecurityEvents.Kind.REFRESH_TOKEN_REUSED) {
+                found.add(new Found("security:" + count.kind(), "security", "bad", text));
+            } else if (count.kind() == SecurityEvents.Kind.AUTH_RATE_LIMITED || count.today() >= SECURITY_EVENTS_PER_DAY) {
+                found.add(new Found("security:" + count.kind(), "security", "warn", text));
+            }
+        }
+        if (security.access().apiTokensExpiringSoon() > 0) {
+            found.add(new Found("api-tokens", "security", "warn",
+                security.access().apiTokensExpiringSoon() + " jeton(s) d'API expire(nt) dans moins de 30 jours"));
+        }
+    }
+
+    private void tasks(List<Found> found) {
+        for (TaskJournal.TaskState task : taskJournal.tasks()) {
+            if (task.lastFailure() != null && (task.lastSuccess() == null || task.lastFailure().isAfter(task.lastSuccess()))) {
+                found.add(new Found("task:" + task.task(), "task", "warn", "Échec de " + TASK_LABELS.getOrDefault(task.task(), task.task())
+                    + (task.lastError() == null ? "" : " : " + task.lastError())));
+            }
+        }
+    }
+
+    private void logs(Instant now, List<Found> found) {
+        Instant hourAgo = now.minus(Duration.ofHours(1)).truncatedTo(ChronoUnit.HOURS);
+        int errors = logJournal.logs().perHour().stream().filter(hour -> !hour.hour().isBefore(hourAgo)).mapToInt(LogJournal.Hour::errors).sum();
+        if (errors >= ERRORS_PER_HOUR) {
+            found.add(new Found("logs", "logs", "warn", errors + " erreurs journalisées depuis une heure"));
+        }
+    }
+}

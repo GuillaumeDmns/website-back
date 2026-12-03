@@ -60,6 +60,10 @@ application:
     - https://app.guillaumedamiens.com/
     - https://admin.guillaumedamiens.com/
     - https://guillaumedamiens.com/api/health
+  # Alerts of the administration pushed to a phone (ntfy app subscribed to a secret topic); set in application-prod.yml:
+  # alerts: { ntfy-url: https://ntfy.sh/<secret topic> }. Empty: the alerts are only shown in the administration
+  alerts:
+    ntfy-url: ""
   # What the apps are told at start-up (GET /api/v2/app-config). In production, set in application-prod.yml and
   # restart: e.g. min-versions: { android: 0.14.0 }, disabled-features: [vehicles], notice: { fr: "…", en: "…" }
   apps:
