@@ -65,6 +65,9 @@ public class AdminStatsService {
 
     private static final int TOP = 10;
 
+    /** Routes listed at most, the most requested first: about all of them */
+    static final int ENDPOINTS = 60;
+
     /** Sites checked again after this long at most (the page reloads them) */
     private static final Duration SITES_MAX_AGE = Duration.ofMinutes(1);
 
@@ -231,7 +234,7 @@ public class AdminStatsService {
         usageRecorder.flush();
         LocalDate from = from(today(), days);
         Instant since = from.atStartOfDay(ParisTime.ZONE).toInstant();
-        return new Usage(repository.requestsPerHour(since), repository.endpoints(since, 40), repository.callersPerDay(from));
+        return new Usage(repository.requestsPerHour(since), repository.endpoints(since, ENDPOINTS), repository.callersPerDay(from));
     }
 
     public Audience audience(int days) {
