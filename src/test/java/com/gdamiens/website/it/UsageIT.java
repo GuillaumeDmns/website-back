@@ -97,7 +97,7 @@ class UsageIT extends IntegrationTest {
         String version = "9." + (int) (Math.random() * 90) + ".0";
         for (int i = 0; i < 2; i++) {
             Api device = guest().withHeader(UsageFilter.PLATFORM_HEADER, "android").withHeader(UsageFilter.VERSION_HEADER, version)
-                .withHeader(UsageFilter.OS_HEADER, "android-" + version.replace(".", ""));
+                .withHeader(UsageFilter.OS_HEADER, "android-" + version.replace(".", "")).withHeader(UsageFilter.DEVICE_HEADER, "tablet");
             device.get("/api/v2/traffic");
             device.get("/api/v2/traffic");
         }
@@ -108,6 +108,7 @@ class UsageIT extends IntegrationTest {
         // Each device once, however many requests it made
         assertThat(metric(audience, "version:" + version)).isEqualTo(2);
         assertThat(metric(audience, "os:android-" + version.replace(".", ""))).isEqualTo(2);
+        assertThat(metric(audience, "device:tablet")).isGreaterThanOrEqualTo(2);
         assertThat(metric(audience, "active:guest")).isGreaterThanOrEqualTo(2);
         assertThat(metric(audience, "active:account")).isGreaterThanOrEqualTo(1);
         assertThat(metric(audience, "platform:web")).isGreaterThanOrEqualTo(1);

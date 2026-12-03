@@ -37,6 +37,9 @@ public class UsageFilter extends OncePerRequestFilter {
     /** The device's system and its major version ({@code android-16}, {@code ios-26}, {@code web-chrome}) */
     public static final String OS_HEADER = "X-App-OS";
 
+    /** The kind of device, from its screen ({@code phone}, {@code tablet}, {@code desktop}): never its model */
+    public static final String DEVICE_HEADER = "X-App-Device";
+
     /** Counted together: the requests to no route of the API (scans, made-up paths), which must not each be a row */
     static final String UNKNOWN_ROUTE = "(unknown)";
 
@@ -102,6 +105,10 @@ public class UsageFilter extends OncePerRequestFilter {
                 String os = headerValue(request.getHeader(OS_HEADER));
                 if (os != null) {
                     recorder.member("os:" + os, identity);
+                }
+                String device = headerValue(request.getHeader(DEVICE_HEADER));
+                if (device != null) {
+                    recorder.member("device:" + device, identity);
                 }
             }
         }
