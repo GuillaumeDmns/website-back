@@ -94,7 +94,8 @@ class UsageIT extends IntegrationTest {
     void countsTheDevicesOfTheDayPerPlatformAndVersion() {
         String version = "9." + (int) (Math.random() * 90) + ".0";
         for (int i = 0; i < 2; i++) {
-            Api device = guest().withHeader(UsageFilter.PLATFORM_HEADER, "android").withHeader(UsageFilter.VERSION_HEADER, version);
+            Api device = guest().withHeader(UsageFilter.PLATFORM_HEADER, "android").withHeader(UsageFilter.VERSION_HEADER, version)
+                .withHeader(UsageFilter.OS_HEADER, "android-" + version.replace(".", ""));
             device.get("/api/v2/traffic");
             device.get("/api/v2/traffic");
         }
@@ -104,6 +105,7 @@ class UsageIT extends IntegrationTest {
 
         // Each device once, however many requests it made
         assertThat(metric(audience, "version:" + version)).isEqualTo(2);
+        assertThat(metric(audience, "os:android-" + version.replace(".", ""))).isEqualTo(2);
         assertThat(metric(audience, "active:guest")).isGreaterThanOrEqualTo(2);
         assertThat(metric(audience, "active:account")).isGreaterThanOrEqualTo(1);
         assertThat(metric(audience, "platform:web")).isGreaterThanOrEqualTo(1);

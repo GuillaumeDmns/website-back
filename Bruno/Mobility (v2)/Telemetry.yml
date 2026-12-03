@@ -1,0 +1,33 @@
+info:
+  name: "Telemetry"
+  type: http
+  seq: 31
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/v2/telemetry"
+  headers:
+    - name: X-App-Version
+      value: "0.5.0"
+  body:
+    type: json
+    data: |-
+      {
+        "features": { "go": 2, "journey": 1 },
+        "errors": [{ "kind": "StateError", "where": "lib/features/go/go_page.dart:120", "count": 1 }],
+        "timings": { "startup": [420, 380] }
+      }
+
+  auth: inherit
+
+docs:
+  content: |-
+    Compteurs techniques de l'app, ajoutés aux sommes du jour (jamais gardés par appareil) : fonctions utilisées, erreurs (type, fichier:ligne de l'app ; version lue dans `X-App-Version`), durées en ms rangées en tranches. 204.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

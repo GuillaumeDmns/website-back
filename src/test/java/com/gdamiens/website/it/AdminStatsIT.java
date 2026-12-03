@@ -158,6 +158,30 @@ class AdminStatsIT extends IntegrationTest {
     }
 
     @Test
+    void addsUpWhatTheAppsSend() {
+        Api device = guest();
+        Map<String, Object> batch = Map.of("features", Map.of("go", 2), "errors",
+            List.of(Map.of("kind", "StateError", "where", "lib/features/go/go_page.dart:120", "count", 1)),
+            "timings", Map.of("startup", List.of(300)));
+
+        assertThat(device.post("/api/v2/telemetry", batch).status()).isEqualTo(204);
+        assertThat(guest().post("/api/v2/telemetry", batch).status()).isEqualTo(204);
+        assertThat(api.post("/api/v2/telemetry", batch).status()).isEqualTo(401);
+
+        JsonNode metrics = admin().api().get("/api/admin/stats/telemetry?days=1").json().path("metrics");
+        assertThat(count(metrics, "feature:go")).isGreaterThanOrEqualTo(4);
+        assertThat(count(metrics, "timing:startup:le500")).isGreaterThanOrEqualTo(2);
+        // The guests send no version here
+        assertThat(count(metrics, "error:unknown:StateError@lib/features/go/go_page.dart:120")).isGreaterThanOrEqualTo(2);
+        assertThat(guest().get("/api/admin/stats/telemetry").status()).isEqualTo(403);
+    }
+
+    private static long count(JsonNode metrics, String metric) {
+        return metrics.values().stream().filter(entry -> metric.equals(entry.path("metric").asString()) && TODAY.equals(entry.path("day").asString()))
+            .mapToLong(entry -> entry.path("count").asLong()).sum();
+    }
+
+    @Test
     void fetchesTheTrafficNow() {
         Api admin = admin().api();
 

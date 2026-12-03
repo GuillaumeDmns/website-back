@@ -20,6 +20,7 @@ import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.supervision.Availability;
 import com.gdamiens.website.supervision.TaskJournal;
+import com.gdamiens.website.usage.TelemetryRecorder;
 import com.gdamiens.website.usage.UsageRecorder;
 import com.gdamiens.website.utils.ParisTime;
 import org.springframework.beans.factory.ObjectProvider;
@@ -97,6 +98,8 @@ public class AdminStatsService {
 
     private final TaskJournal tasks;
 
+    private final TelemetryRecorder telemetryRecorder;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(SITE_TIMEOUT)
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -108,7 +111,8 @@ public class AdminStatsService {
                              GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, ApiQuota apiQuota,
                              ApplicationProperties applicationProperties, ObjectProvider<BuildProperties> buildProperties,
                              UsageRecorder usageRecorder, AppVersion appVersion, Clock clock, SecurityEvents securityEvents,
-                             Availability availability, TaskJournal tasks) {
+                             Availability availability, TaskJournal tasks, TelemetryRecorder telemetryRecorder) {
+        this.telemetryRecorder = telemetryRecorder;
         this.availability = availability;
         this.tasks = tasks;
         this.securityEvents = securityEvents;
@@ -362,6 +366,14 @@ public class AdminStatsService {
      * @param hours per hour and target ({@code site:<url>}, {@code prim:<API>}) over the period
      */
     public record AvailabilityHistory(List<Availability.HourCount> hours) {
+    }
+
+    /** @param metrics per day: {@code feature:…}, {@code error:<version>:<type>@<place>}, {@code timing:<measure>:<bucket>} */
+    public record Telemetry(List<TelemetryRecorder.DayMetric> metrics) {
+    }
+
+    public Telemetry telemetry(int days) {
+        return new Telemetry(telemetryRecorder.since(from(today(), days)));
     }
 
     public AvailabilityHistory availability(int days) {
