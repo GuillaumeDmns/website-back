@@ -1,0 +1,22 @@
+info:
+  name: "Traffic"
+  type: http
+  seq: 22
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/admin/traffic"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. L'info trafic telle que chargée pour les apps (`snapshotAt`, null avant le premier chargement, sans ligne alors), sans jamais la charger : la lire ne coûte aucun appel `disruptions_bulk`.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

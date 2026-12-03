@@ -4,6 +4,7 @@ import com.gdamiens.website.model.GtfsImport;
 import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.client.PrimCircuitBreaker;
+import com.gdamiens.website.controller.object.v2.LineTraffic;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.RefreshTokenService;
 import com.gdamiens.website.service.StopSearch;
@@ -83,6 +84,21 @@ public class AdminController {
         return new Status(now, Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime()), apiQuota.usage(),
             apiQuota.featureUsage(), circuitBreaker.status(), lastSuccess, gtfsImportRepository.findLast().orElse(null), stale,
             trafficService.snapshotTime().orElse(null), trafficService.elevatorsSnapshotTime().orElse(null));
+    }
+
+    /**
+     * @param snapshotAt when the traffic shown was fetched, null before the first fetch (then no line)
+     * @param lines      as {@code GET /api/v2/traffic} gives them
+     */
+    public record Traffic(Instant snapshotAt, List<LineTraffic> lines) {
+    }
+
+    @GetMapping("/traffic")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "The traffic as last fetched for the apps, never fetching it: reading it costs no disruptions_bulk call",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public Traffic getTraffic() {
+        return new Traffic(trafficService.snapshotTime().orElse(null), trafficService.currentTraffic().orElse(List.of()));
     }
 
     /** What an action did: when, and how much (disruptions fetched, stop areas indexed, sessions deleted...) */

@@ -135,7 +135,18 @@ public class TrafficService {
      *         in the usual line order
      */
     public List<LineTraffic> getTraffic() {
-        Snapshot current = traffic.get();
+        return lineTraffic(traffic.get());
+    }
+
+    /**
+     * The traffic as last fetched, never fetching it (the administration reads it every minute: it must not cost a
+     * {@code disruptions_bulk} call); empty before the first fetch
+     */
+    public Optional<List<LineTraffic>> currentTraffic() {
+        return traffic.peek().map(this::lineTraffic);
+    }
+
+    private List<LineTraffic> lineTraffic(Snapshot current) {
         Map<String, LineSummary> lines = networkService.getLines();
         return lines.values().stream()
             .filter(line -> MAIN_MODES.contains(line.mode()) || current.lineDisruptions().containsKey(line.id()))
@@ -598,6 +609,11 @@ public class TrafficService {
             Loaded<T> reloaded = load();
             loaded = reloaded;
             return reloaded.at();
+        }
+
+        /** The value loaded last, without loading nor refreshing it */
+        Optional<T> peek() {
+            return Optional.ofNullable(loaded).map(Loaded::value);
         }
 
         Optional<Instant> loadedAt() {
