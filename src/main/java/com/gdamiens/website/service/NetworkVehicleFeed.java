@@ -129,6 +129,22 @@ public class NetworkVehicleFeed {
         }
     }
 
+    /**
+     * @param enabled     the network feed is on ({@code application.vehicles.network-feed})
+     * @param snapshotAt  when the snapshot in use was read, null without one
+     * @param lines       lines in it
+     * @param attemptedAt last request, answered or not
+     * @param usable      the snapshot is young enough to be used ({@link #MAX_AGE})
+     */
+    public record Status(boolean enabled, Instant snapshotAt, int lines, Instant attemptedAt, boolean usable) {
+    }
+
+    public Status status() {
+        Snapshot current = snapshot;
+        return new Status(enabled, current == null ? null : current.at(), current == null ? 0 : current.lines().size(), attempted,
+            current != null && !current.at().isBefore(clock.instant().minus(MAX_AGE)));
+    }
+
     /** Forgets the snapshot (integration tests: one application for all of them) */
     public void clear() {
         snapshot = null;

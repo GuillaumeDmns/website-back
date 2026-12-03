@@ -7,9 +7,11 @@ import com.gdamiens.website.client.PrimCircuitBreaker;
 import com.gdamiens.website.configuration.Settings;
 import com.gdamiens.website.controller.object.v2.LineTraffic;
 import com.gdamiens.website.security.SecurityEvents;
+import com.gdamiens.website.service.NetworkVehicleFeed;
 import com.gdamiens.website.service.RefreshTokenService;
 import com.gdamiens.website.service.StopSearch;
 import com.gdamiens.website.service.TrafficService;
+import com.gdamiens.website.service.VehiclePacing;
 import com.gdamiens.website.supervision.Alerts;
 import com.gdamiens.website.supervision.LogJournal;
 import com.gdamiens.website.supervision.TaskJournal;
@@ -63,10 +65,16 @@ public class AdminController {
 
     private final Alerts alerts;
 
+    private final NetworkVehicleFeed networkVehicleFeed;
+
+    private final VehiclePacing vehiclePacing;
+
     public AdminController(ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker, GtfsImportRepository gtfsImportRepository,
                            TrafficService trafficService, StopSearch stopSearch, RefreshTokenService refreshTokenService,
                            SecurityEvents securityEvents, TaskJournal taskJournal, LogJournal logJournal,
-                           Settings settings, Alerts alerts) {
+                           Settings settings, Alerts alerts, NetworkVehicleFeed networkVehicleFeed, VehiclePacing vehiclePacing) {
+        this.networkVehicleFeed = networkVehicleFeed;
+        this.vehiclePacing = vehiclePacing;
         this.settings = settings;
         this.alerts = alerts;
         this.taskJournal = taskJournal;
@@ -137,6 +145,25 @@ public class AdminController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public LogJournal.Logs getLogs() {
         return logJournal.logs();
+    }
+
+    /**
+     * @param vehicles            the whole network's estimated-timetable snapshot
+     * @param pacing              how often vehicles may be asked, against the day's quota
+     * @param trafficSnapshotAt   the traffic's last fetch (disruptions_bulk), null before
+     * @param elevatorsSnapshotAt the elevators' last fetch, null before
+     */
+    public record Realtime(NetworkVehicleFeed.Status vehicles, VehiclePacing.State pacing, Instant trafficSnapshotAt,
+                           Instant elevatorsSnapshotAt) {
+    }
+
+    @GetMapping("/realtime")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Real time: the network's vehicle snapshot, the pacing of estimated-timetable against its quota, traffic and elevator fetches",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public Realtime getRealtime() {
+        return new Realtime(networkVehicleFeed.status(), vehiclePacing.state(), trafficService.snapshotTime().orElse(null),
+            trafficService.elevatorsSnapshotTime().orElse(null));
     }
 
     @GetMapping("/alerts")

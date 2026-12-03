@@ -116,4 +116,22 @@ class VehiclePacingTest {
 
         assertThat(pacing.anyWatched()).isFalse();
     }
+
+    @Test
+    void tellsWhereThePacingStands() {
+        used(600);
+        pacing.interval("C01371");
+        pacing.interval("C01742");
+        pacing.networkRead(clock.instant(), Set.of("C01371"));
+
+        VehiclePacing.State state = pacing.state();
+
+        assertThat(state.watchedLines()).isEqualTo(2);
+        // The metro 1 comes with the network feed: only the other one is asked alone
+        assertThat(state.linesAlone()).isEqualTo(1);
+        assertThat(state.earned()).isEqualTo(585);
+        assertThat(state.used()).isEqualTo(600);
+        assertThat(state.limit()).isEqualTo(1350);
+        assertThat(state.networkSeconds()).isEqualTo(100);
+    }
 }

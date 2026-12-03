@@ -163,4 +163,17 @@ class AdminIT extends IntegrationTest {
         assertThat(guest().get("/api/admin/logs").status()).isEqualTo(403);
         assertThat(guest().post("/api/admin/actions/logs-clear").status()).isEqualTo(403);
     }
+
+    @Test
+    void describesTheRealTime() {
+        JsonNode realtime = admin().api().get("/api/admin/realtime").json();
+
+        assertThat(realtime.path("vehicles").has("enabled")).isTrue();
+        assertThat(realtime.path("vehicles").path("lines").asInt()).isGreaterThanOrEqualTo(0);
+        JsonNode pacing = realtime.path("pacing");
+        assertThat(pacing.path("limit").asInt()).isPositive();
+        assertThat(pacing.path("earned").asInt()).isBetween(0, pacing.path("limit").asInt());
+        assertThat(pacing.path("networkSeconds").asLong()).isBetween(60L, 100L);
+        assertThat(guest().get("/api/admin/realtime").status()).isEqualTo(403);
+    }
 }

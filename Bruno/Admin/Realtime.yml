@@ -1,0 +1,22 @@
+info:
+  name: "Realtime"
+  type: http
+  seq: 32
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/admin/realtime"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Temps réel : instantané véhicules de tout le réseau (`vehicles` : activé, `snapshotAt`, `lines`, `attemptedAt`, `usable`), rythme des appels estimated-timetable (`pacing` : lignes suivies, lignes demandées seules, `earned` gagné depuis minuit contre `used` / `limit`, `networkSeconds`), derniers chargements du trafic et des ascenseurs.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
