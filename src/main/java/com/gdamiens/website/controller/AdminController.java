@@ -14,6 +14,7 @@ import com.gdamiens.website.service.StopSearch;
 import com.gdamiens.website.service.TrafficService;
 import com.gdamiens.website.service.VehiclePacing;
 import com.gdamiens.website.supervision.Alerts;
+import com.gdamiens.website.supervision.DailySummary;
 import com.gdamiens.website.supervision.LogJournal;
 import com.gdamiens.website.supervision.TaskJournal;
 import io.swagger.v3.oas.annotations.Operation;
@@ -67,6 +68,8 @@ public class AdminController {
 
     private final Alerts alerts;
 
+    private final DailySummary dailySummary;
+
     private final NetworkVehicleFeed networkVehicleFeed;
 
     private final VehiclePacing vehiclePacing;
@@ -74,11 +77,13 @@ public class AdminController {
     public AdminController(ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker, GtfsImportRepository gtfsImportRepository,
                            TrafficService trafficService, StopSearch stopSearch, RefreshTokenService refreshTokenService,
                            SecurityEvents securityEvents, TaskJournal taskJournal, LogJournal logJournal,
-                           Settings settings, Alerts alerts, NetworkVehicleFeed networkVehicleFeed, VehiclePacing vehiclePacing) {
+                           Settings settings, Alerts alerts, NetworkVehicleFeed networkVehicleFeed, VehiclePacing vehiclePacing,
+                           DailySummary dailySummary) {
         this.networkVehicleFeed = networkVehicleFeed;
         this.vehiclePacing = vehiclePacing;
         this.settings = settings;
         this.alerts = alerts;
+        this.dailySummary = dailySummary;
         this.taskJournal = taskJournal;
         this.logJournal = logJournal;
         this.securityEvents = securityEvents;
@@ -203,6 +208,16 @@ public class AdminController {
         Alerts.State state = alerts.unmute(body.id());
         securityEvents.adminAction(principal.getName(), "alert-unmute", null, null);
         return state;
+    }
+
+    @PostMapping("/actions/daily-summary")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Pushes the morning's summary of the day before now (count 1 when ntfy took it); its text in the answer",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public DailySummary.Sent sendDailySummary(Principal principal) {
+        DailySummary.Sent sent = dailySummary.send();
+        securityEvents.adminAction(principal.getName(), "daily-summary", sent.pushed() ? 1 : 0, null);
+        return sent;
     }
 
     @PostMapping("/actions/alerts-test")

@@ -154,6 +154,21 @@ class AlertsIT extends IntegrationTest {
     }
 
     @Test
+    void pushesTheSummaryOfTheDayBefore() {
+        EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
+
+        JsonNode sent = admin().api().post("/api/admin/actions/daily-summary").json();
+
+        assertThat(sent.path("pushed").asBoolean()).isTrue();
+        assertThat(sent.path("text").asString()).startsWith("Utilisateurs : ").contains("\nPRIM : ");
+        assertThat(EXTERNAL.requests("/ntfy/admin-topic")).anySatisfy(request -> {
+            assertThat(request.body()).isEqualTo(sent.path("text").asString());
+            assertThat(request.header("Priority")).isEqualTo("low");
+        });
+        assertThat(guest().post("/api/admin/actions/daily-summary").status()).isEqualTo(403);
+    }
+
+    @Test
     void sendsATestNotification() {
         EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
         Api admin = admin().api();

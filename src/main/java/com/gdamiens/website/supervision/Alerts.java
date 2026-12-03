@@ -110,7 +110,8 @@ public class Alerts {
         Map.entry("quota-save", "l'enregistrement des quotas"),
         Map.entry("usage-close-days", "la clôture des statistiques du jour"),
         Map.entry("sessions-cleanup", "la purge des sessions"),
-        Map.entry("sites-check", "la vérification des sites"));
+        Map.entry("sites-check", "la vérification des sites"),
+        Map.entry("daily-summary", "le résumé du matin"));
 
     /**
      * @param id    stable ({@code site-down:https://…}): the same problem keeps it from check to check
@@ -384,7 +385,20 @@ public class Alerts {
         }
     }
 
+    /**
+     * Pushes [text] to the phone, without an alert
+     *
+     * @return whether ntfy took it
+     */
+    public boolean push(String title, String text, String priority, String tags) {
+        return send(title, text, priority, tags);
+    }
+
     private boolean notify(String text, String priority, String tags) {
+        return send("Administration", text, priority, tags);
+    }
+
+    private boolean send(String title, String text, String priority, String tags) {
         String url = settings.getNtfyUrl();
         if (url == null || url.isBlank()) {
             return false;
@@ -392,7 +406,7 @@ public class Alerts {
         try {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(10))
-                .header("Title", "Administration")
+                .header("Title", title)
                 .header("Priority", priority)
                 .header("Tags", tags)
                 .header("Click", settings.getAdminUrl())

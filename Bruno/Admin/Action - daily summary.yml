@@ -1,0 +1,22 @@
+info:
+  name: "Action - daily summary"
+  type: http
+  seq: 43
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/admin/actions/daily-summary"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Envoie maintenant sur le téléphone (ntfy) le résumé d'hier envoyé chaque matin à 8 h ; son texte dans la réponse.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

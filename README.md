@@ -166,6 +166,8 @@ Le serveur vérifie chaque minute ce qui mérite un coup d'œil (GTFS en retard,
 
 3. Dans l'administration, « Réglages & accès » → « Envoyer une notification de test ».
 
+Chaque matin à 8 h, un résumé discret de la veille arrive aussi sur ce sujet (utilisateurs, appels PRIM, erreurs du serveur et de l'app, alertes) ; `daily-summary: false` sous `alerts:` le coupe. Une alerte en cours peut être mise en sourdine depuis l'administration.
+
 Une alerte part quand elle est vue deux minutes de suite, puis « Résolu » quand elle a disparu deux minutes de suite. Un tap sur la notification ouvre l'administration. Les textes ne contiennent ni compte ni adresse.
 
 ### Réglages à chaud

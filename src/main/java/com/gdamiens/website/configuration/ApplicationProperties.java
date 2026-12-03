@@ -383,6 +383,17 @@ public class ApplicationProperties {
         /** The administration, opened from a notification */
         private String adminUrl = "https://admin.guillaumedamiens.com/";
 
+        /** A summary of the day before pushed every morning at 8:00 (Paris) */
+        private boolean dailySummary = true;
+
+        public boolean isDailySummary() {
+            return dailySummary;
+        }
+
+        public void setDailySummary(boolean dailySummary) {
+            this.dailySummary = dailySummary;
+        }
+
         public String getNtfyUrl() {
             return ntfyUrl;
         }
