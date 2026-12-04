@@ -7,3 +7,4 @@ CREATE TABLE public.setting (
     value       text         NOT NULL,
     updated_at  timestamptz  NOT NULL DEFAULT now()
 );
+--rollback DROP TABLE public.setting;

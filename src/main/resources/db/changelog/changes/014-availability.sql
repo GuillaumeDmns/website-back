@@ -11,3 +11,4 @@ CREATE TABLE public.availability_hourly (
     max_millis    integer      NOT NULL,
     PRIMARY KEY (hour, target)
 );
+--rollback DROP TABLE public.availability_hourly;

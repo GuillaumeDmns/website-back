@@ -10,3 +10,4 @@ CREATE TABLE public.setting_change (
     new_value   text
 );
 CREATE INDEX setting_change_changed_at ON public.setting_change (changed_at DESC);
+--rollback DROP TABLE public.setting_change;

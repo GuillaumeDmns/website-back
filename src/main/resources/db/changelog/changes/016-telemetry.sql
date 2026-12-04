@@ -8,3 +8,4 @@ CREATE TABLE public.telemetry_daily (
     count   bigint        NOT NULL,
     PRIMARY KEY (day, metric)
 );
+--rollback DROP TABLE public.telemetry_daily;

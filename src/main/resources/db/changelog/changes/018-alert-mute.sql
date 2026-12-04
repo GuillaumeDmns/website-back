@@ -7,3 +7,4 @@ CREATE TABLE public.alert_mute (
     muted_at  timestamptz   NOT NULL,
     until     timestamptz
 );
+--rollback DROP TABLE public.alert_mute;
