@@ -83,6 +83,18 @@ Revenir à une version encore présente dans `releases/`, depuis ton poste :
 ssh -i ~/.ssh/guillaumedamiens_deploy deploy@<vps> bash -s -- website-v1.2.2-abc1234.jar < deploy/activate-release.sh
 ```
 
+Les changesets Liquibase qui ne font qu'ajouter des tables n'empêchent pas ce retour : l'ancien jar ignore les changesets qu'il ne connaît pas et Hibernate ne valide que ses propres tables (vérifié pour `014` à `018`). Les enlever de la base n'est utile que pour les rejouer autrement. Chaque changeset porte son `--rollback` ; à la main, dans une transaction, il faut supprimer ses tables puis sa ligne de `public.databasechangelog`. Exemple pour `014` à `018` :
+
+```sql
+BEGIN;
+DROP TABLE public.alert_mute, public.setting_change, public.telemetry_daily, public.setting, public.availability_hourly;
+DELETE FROM public.databasechangelog
+ WHERE author = 'gdamiens' AND id IN ('availability', 'settings', 'telemetry', 'setting-history', 'alert-mute');
+COMMIT;
+```
+
+Le jar suivant les recrée au démarrage. Avant un déploiement qui migre la base : `pg_dump -n public -Fc guillaumedamiens > avant-vX.Y.Z.dump`.
+
 Secrets GitHub du dépôt (ou de l'environnement `production`) :
 
 | Secret | Valeur |
