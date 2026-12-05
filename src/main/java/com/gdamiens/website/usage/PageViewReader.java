@@ -1,5 +1,6 @@
 package com.gdamiens.website.usage;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.utils.ParisTime;
 import org.slf4j.Logger;
@@ -72,8 +73,11 @@ public class PageViewReader {
 
     private final TransactionTemplate transaction;
 
+    private final TaskJournal tasks;
+
     public PageViewReader(ApplicationProperties applicationProperties, UsageRecorder recorder, NamedParameterJdbcTemplate jdbc,
-                          TransactionTemplate transaction) {
+                          TransactionTemplate transaction, TaskJournal tasks) {
+        this.tasks = tasks;
         this.applicationProperties = applicationProperties;
         this.recorder = recorder;
         this.jdbc = jdbc;
@@ -86,11 +90,14 @@ public class PageViewReader {
         if (pagesLog == null || pagesLog.isBlank()) {
             return;
         }
-        try {
-            read(Path.of(pagesLog));
-        } catch (IOException | DataAccessException e) {
-            log.warn("Page log {} not read: {}", pagesLog, e.getMessage());
-        }
+        tasks.run("pages-log", () -> {
+            try {
+                read(Path.of(pagesLog));
+            } catch (IOException | DataAccessException e) {
+                tasks.failed(e);
+                log.warn("Page log {} not read: {}", pagesLog, e.getMessage());
+            }
+        });
     }
 
     /**

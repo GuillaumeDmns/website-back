@@ -1,5 +1,6 @@
 package com.gdamiens.website.batch;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.model.GtfsImport;
 import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.service.GtfsImportService;
@@ -32,7 +33,10 @@ public class GtfsUpdateWatcher {
 
     private final GtfsImportRepository gtfsImportRepository;
 
-    public GtfsUpdateWatcher(GtfsImportService gtfsImportService, GtfsImportRepository gtfsImportRepository) {
+    private final TaskJournal tasks;
+
+    public GtfsUpdateWatcher(GtfsImportService gtfsImportService, GtfsImportRepository gtfsImportRepository, TaskJournal tasks) {
+        this.tasks = tasks;
         this.gtfsImportService = gtfsImportService;
         this.gtfsImportRepository = gtfsImportRepository;
     }
@@ -48,6 +52,10 @@ public class GtfsUpdateWatcher {
 
     @Scheduled(initialDelay = 2, fixedDelay = 15, timeUnit = TimeUnit.MINUTES)
     public void importNewVersion() {
+        tasks.run("gtfs-watch", this::checkPublishedVersion);
+    }
+
+    private void checkPublishedVersion() {
         Optional<Instant> published = gtfsImportService.publishedVersion();
         if (published.isEmpty()) {
             return;

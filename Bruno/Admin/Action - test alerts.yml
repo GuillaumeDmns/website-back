@@ -1,0 +1,22 @@
+info:
+  name: "Action - test alerts"
+  type: http
+  seq: 31
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/admin/actions/alerts-test"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Envoie une notification de test à ntfy (`count` 1 si ntfy l'a prise).
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

@@ -111,6 +111,32 @@ public class VehiclePacing {
         return Duration.ofSeconds(Math.clamp(seconds, SHORTEST.toSeconds(), longest.toSeconds()));
     }
 
+    /**
+     * Where the pacing stands, for the administration
+     *
+     * @param watchedLines   lines whose vehicles were asked in the last 5 minutes
+     * @param linesAlone     of those, the ones asked alone (missing from the network feed, or the feed unused)
+     * @param earned         estimated-timetable requests the day has earned so far
+     * @param networkSeconds how old the network feed may be before PRIM is asked again
+     */
+    public record State(int watchedLines, int linesAlone, int earned, int used, int limit, long networkSeconds) {
+    }
+
+    public State state() {
+        Instant now = clock.instant();
+        ApiQuota.Usage usage = quota.usage().stream()
+            .filter(api -> api.api() == ApiQuota.Api.ESTIMATED_TIMETABLE)
+            .findFirst()
+            .orElseThrow();
+        double dayDone = (double) now.atZone(ParisTime.ZONE).toLocalTime().toSecondOfDay() / SECONDS_PER_DAY;
+        Network current = network;
+        boolean networkUsed = current != null && !current.at().isBefore(now.minus(NetworkVehicleFeed.MAX_AGE));
+        Instant since = now.minus(WATCHED);
+        int watchedLines = (int) watched.values().stream().filter(at -> at.isAfter(since)).count();
+        return new State(watchedLines, shares(now) - (networkUsed ? 1 : 0), (int) (usage.limit() * (RESERVE + (1 - RESERVE) * dayDone)),
+            usage.used(), usage.limit(), networkInterval().toSeconds());
+    }
+
     /** The network feed while it is in use, and each line watched that it doesn't give */
     private int shares(Instant now) {
         Network current = network;

@@ -87,6 +87,7 @@ public abstract class IntegrationTest {
         registry.add("application.google.token-uri", () -> EXTERNAL.url() + "/google/token");
         registry.add("application.monitored-sites[0]", () -> EXTERNAL.url() + "/site/");
         registry.add("application.monitored-sites[1]", () -> EXTERNAL.url() + "/site/down");
+        registry.add("application.alerts.ntfy-url", () -> EXTERNAL.url() + "/ntfy/admin-topic");
     }
 
     @LocalServerPort

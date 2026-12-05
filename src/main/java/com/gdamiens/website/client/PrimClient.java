@@ -3,6 +3,8 @@ package com.gdamiens.website.client;
 import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.exceptions.NavitiaException;
 import com.gdamiens.website.exceptions.PrimUnavailableException;
+import com.gdamiens.website.supervision.Availability;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -26,6 +28,14 @@ public abstract class PrimClient {
     private final ApiQuota apiQuota;
 
     private final PrimCircuitBreaker circuitBreaker;
+
+    /** Each call's outcome and time, for the administration; none in the unit tests */
+    private Availability availability;
+
+    @Autowired
+    void setAvailability(Availability availability) {
+        this.availability = availability;
+    }
 
     protected PrimClient(ApplicationProperties applicationProperties, ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker) {
         this.applicationProperties = applicationProperties;
@@ -55,8 +65,11 @@ public abstract class PrimClient {
             circuitBreaker.abandon(api);
             throw e;
         }
+        long start = System.nanoTime();
+        boolean answered = false;
         try {
             ResponseEntity<T> response = request.get();
+            answered = true;
             circuitBreaker.success(api);
             observeQuota(api, response.getHeaders());
             return response.getBody();
@@ -65,6 +78,7 @@ public abstract class PrimClient {
             throw new PrimUnavailableException(api + " did not answer: " + e.getMessage());
         } catch (HttpStatusCodeException e) {
             if (!isOutage(e.getStatusCode())) {
+                answered = true;
                 circuitBreaker.success(api);
                 throw e;
             }
@@ -74,13 +88,19 @@ public abstract class PrimClient {
             if (isOutage(e.getStatusCode())) {
                 circuitBreaker.failure(api, e.getMessage(), isQuotaRefusal(e.getStatusCode()));
             } else {
+                answered = true;
                 circuitBreaker.success(api);
             }
             throw e;
         } catch (RuntimeException e) {
             // An answer that can't be read: PRIM is up
+            answered = true;
             circuitBreaker.success(api);
             throw e;
+        } finally {
+            if (availability != null) {
+                availability.record(Availability.PRIM + api.name(), answered, (System.nanoTime() - start) / 1_000_000);
+            }
         }
     }
 

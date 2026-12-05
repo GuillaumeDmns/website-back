@@ -101,14 +101,15 @@ public class ApiQuota {
 
     private final Map<Api, Observed> observed = new EnumMap<>(Api.class);
 
-    private final double guestShare;
+    /** Read at each call: an admin may change the guests' share ({@code Settings}) */
+    private final ApplicationProperties.Quota quota;
 
     private final Clock clock;
 
     private LocalDateTime hour;
 
     public ApiQuota(ApplicationProperties applicationProperties, Clock clock) {
-        this.guestShare = applicationProperties.getQuota().getGuestShare();
+        this.quota = applicationProperties.getQuota();
         this.clock = clock;
         this.hour = currentHour();
         for (Api api : Api.values()) {
@@ -131,7 +132,7 @@ public class ApiQuota {
 
         boolean guest = Role.isGuest(SecurityContextHolder.getContext().getAuthentication());
         if (guest) {
-            int guestLimit = (int) (api.perDay * guestShare);
+            int guestLimit = (int) (api.perDay * quota.getGuestShare());
             int guestHourLimit = Math.max(1, guestLimit / GUEST_HOURS);
             if (counter.guestDay().incrementAndGet() > guestLimit | counter.guestHour().incrementAndGet() > guestHourLimit) {
                 counter.guestDay().decrementAndGet();
@@ -192,7 +193,7 @@ public class ApiQuota {
         counters.forEach((api, counter) -> {
             Observed prim = observed.get(api);
             usage.add(new Usage(api, counter.day().get(), (int) (api.perDay * SAFETY), counter.guestDay().get(),
-                (int) (api.perDay * guestShare), prim == null ? null : prim.used(), prim == null ? null : prim.limit(),
+                (int) (api.perDay * quota.getGuestShare()), prim == null ? null : prim.used(), prim == null ? null : prim.limit(),
                 prim == null ? null : prim.at()));
         });
         return usage;

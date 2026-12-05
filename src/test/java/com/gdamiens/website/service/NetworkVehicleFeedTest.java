@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.configuration.ApplicationProperties;
@@ -30,7 +31,7 @@ class NetworkVehicleFeedTest {
 
     private final ApplicationProperties properties = new ApplicationProperties();
 
-    private final NetworkVehicleFeed feed = new NetworkVehicleFeed(prim, pacing, clock, properties);
+    private final NetworkVehicleFeed feed = new NetworkVehicleFeed(prim, pacing, clock, properties, new TaskJournal(clock));
 
     private static final byte[] EMPTY = "[]".getBytes(StandardCharsets.UTF_8);
 
@@ -64,7 +65,7 @@ class NetworkVehicleFeedTest {
     @Test
     void offOnTheDevelopmentMachine() {
         properties.getVehicles().setNetworkFeed(false);
-        NetworkVehicleFeed off = new NetworkVehicleFeed(prim, pacing, clock, properties);
+        NetworkVehicleFeed off = new NetworkVehicleFeed(prim, pacing, clock, properties, new TaskJournal(clock));
         pacing.watch("C01742");
 
         off.tick();

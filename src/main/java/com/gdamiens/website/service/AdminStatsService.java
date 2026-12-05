@@ -18,16 +18,19 @@ import com.gdamiens.website.repository.AdminStatsRepository.TableSize;
 import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.security.SecurityEvents;
+import com.gdamiens.website.supervision.Availability;
+import com.gdamiens.website.supervision.TaskJournal;
+import com.gdamiens.website.usage.TelemetryRecorder;
 import com.gdamiens.website.usage.UsageRecorder;
 import com.gdamiens.website.utils.ParisTime;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.SpringBootVersion;
 import org.springframework.boot.info.BuildProperties;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import javax.net.ssl.SSLSession;
 import java.io.File;
-import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryUsage;
 import java.net.URI;
@@ -47,6 +50,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Usage statistics of the administration, from what the service already keeps: accounts and their sessions, favorites,
@@ -59,6 +63,9 @@ public class AdminStatsService {
     public static final int MAX_DAYS = 366;
 
     private static final int TOP = 10;
+
+    /** Routes listed at most, the most requested first: about all of them */
+    static final int ENDPOINTS = 60;
 
     /** Sites checked again after this long at most (the page reloads them) */
     private static final Duration SITES_MAX_AGE = Duration.ofMinutes(1);
@@ -89,6 +96,12 @@ public class AdminStatsService {
 
     private final SecurityEvents securityEvents;
 
+    private final Availability availability;
+
+    private final TaskJournal tasks;
+
+    private final TelemetryRecorder telemetryRecorder;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(SITE_TIMEOUT)
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -99,7 +112,11 @@ public class AdminStatsService {
     public AdminStatsService(AdminStatsRepository repository, NetworkRepository networkRepository, NetworkService networkService,
                              GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, ApiQuota apiQuota,
                              ApplicationProperties applicationProperties, ObjectProvider<BuildProperties> buildProperties,
-                             UsageRecorder usageRecorder, AppVersion appVersion, Clock clock, SecurityEvents securityEvents) {
+                             UsageRecorder usageRecorder, AppVersion appVersion, Clock clock, SecurityEvents securityEvents,
+                             Availability availability, TaskJournal tasks, TelemetryRecorder telemetryRecorder) {
+        this.telemetryRecorder = telemetryRecorder;
+        this.availability = availability;
+        this.tasks = tasks;
         this.securityEvents = securityEvents;
         this.repository = repository;
         this.networkRepository = networkRepository;
@@ -158,11 +175,11 @@ public class AdminStatsService {
      * @param version     the release running ({@link AppVersion}: the git tag's vX.Y.Z, "dev" otherwise)
      * @param builtAt     when the running jar was built (null without build information, e.g. from the IDE)
      * @param diskFree    free space where the GTFS import builds the new schema (temporary directory)
-     * @param processCpu  share of the machine's CPU used by the JVM (0-1, null when unknown)
+     * @param systemCpu   share of the machine's CPU in use (0-1, null when unknown)
+     * @param heapUsed    the server's own memory (JVM heap): what runs out first
      */
     public record SystemInfo(String version, String java, String springBoot, Instant builtAt, Instant startedAt, long uptimeSeconds, int processors,
-                             Double processCpu, Double systemCpu, Double loadAverage, long heapUsed, long heapMax, long nonHeapUsed,
-                             Long memoryTotal, Long memoryFree, int threads, int peakThreads, long gcCount, long gcMillis,
+                             Double systemCpu, Double loadAverage, long heapUsed, long heapMax, Long memoryTotal, Long memoryFree,
                              long diskFree, long diskTotal) {
     }
 
@@ -216,7 +233,7 @@ public class AdminStatsService {
         usageRecorder.flush();
         LocalDate from = from(today(), days);
         Instant since = from.atStartOfDay(ParisTime.ZONE).toInstant();
-        return new Usage(repository.requestsPerHour(since), repository.endpoints(since, 40), repository.callersPerDay(from));
+        return new Usage(repository.requestsPerHour(since), repository.endpoints(since, ENDPOINTS), repository.callersPerDay(from));
     }
 
     public Audience audience(int days) {
@@ -278,21 +295,11 @@ public class AdminStatsService {
 
     public SystemInfo system() {
         var runtime = ManagementFactory.getRuntimeMXBean();
-        var memory = ManagementFactory.getMemoryMXBean();
-        var threads = ManagementFactory.getThreadMXBean();
-        MemoryUsage heap = memory.getHeapMemoryUsage();
-        long gcCount = 0;
-        long gcMillis = 0;
-        for (GarbageCollectorMXBean gc : ManagementFactory.getGarbageCollectorMXBeans()) {
-            gcCount += Math.max(gc.getCollectionCount(), 0);
-            gcMillis += Math.max(gc.getCollectionTime(), 0);
-        }
-        Double processCpu = null;
+        MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
         Double systemCpu = null;
         Long memoryTotal = null;
         Long memoryFree = null;
         if (ManagementFactory.getOperatingSystemMXBean() instanceof com.sun.management.OperatingSystemMXBean os) {
-            processCpu = ratio(os.getProcessCpuLoad());
             systemCpu = ratio(os.getCpuLoad());
             memoryTotal = os.getTotalMemorySize();
             memoryFree = os.getFreeMemorySize();
@@ -302,8 +309,7 @@ public class AdminStatsService {
         BuildProperties build = buildProperties.getIfAvailable();
         return new SystemInfo(appVersion.get(), Runtime.version().toString(), SpringBootVersion.getVersion(), build == null ? null : build.getTime(),
             Instant.ofEpochMilli(runtime.getStartTime()), runtime.getUptime() / 1000, Runtime.getRuntime().availableProcessors(),
-            processCpu, systemCpu, load < 0 ? null : load, heap.getUsed(), heap.getMax(), memory.getNonHeapMemoryUsage().getUsed(),
-            memoryTotal, memoryFree, threads.getThreadCount(), threads.getPeakThreadCount(), gcCount, gcMillis, disk.getUsableSpace(),
+            systemCpu, load < 0 ? null : load, heap.getUsed(), heap.getMax(), memoryTotal, memoryFree, disk.getUsableSpace(),
             disk.getTotalSpace());
     }
 
@@ -328,10 +334,41 @@ public class AdminStatsService {
                         results.add(new SiteCheck(urls.get(i), null, null, null, e.getMessage()));
                     }
                 }
+                results.forEach(check -> availability.record(Availability.SITE + check.url(), up(check),
+                    check.millis() == null ? SITE_TIMEOUT.toMillis() : check.millis()));
                 sites = new Sites(clock.instant(), results);
             }
             return sites;
         }
+    }
+
+    /** The sites checked every minute, whether an admin looks or not: their availability is kept per hour */
+    @Scheduled(initialDelay = 30, fixedDelay = 60, timeUnit = TimeUnit.SECONDS)
+    public void checkSites() {
+        tasks.run("sites-check", this::sites);
+    }
+
+    /** A site answered without a server error (a redirect or a 404 is an answer) */
+    static boolean up(SiteCheck check) {
+        return check.status() != null && check.status() < 500;
+    }
+
+    /**
+     * @param hours per hour and target ({@code site:<url>}, {@code prim:<API>}) over the period
+     */
+    public record AvailabilityHistory(List<Availability.HourCount> hours) {
+    }
+
+    /** @param metrics per day: {@code feature:…}, {@code error:<version>:<type>@<place>}, {@code timing:<measure>:<bucket>} */
+    public record Telemetry(List<TelemetryRecorder.DayMetric> metrics) {
+    }
+
+    public Telemetry telemetry(int days) {
+        return new Telemetry(telemetryRecorder.since(from(today(), days)));
+    }
+
+    public AvailabilityHistory availability(int days) {
+        return new AvailabilityHistory(availability.since(clock.instant().minus(Duration.ofDays(Math.clamp(days, 1, 90)))));
     }
 
     private SiteCheck check(String url) {

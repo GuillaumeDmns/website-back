@@ -83,6 +83,18 @@ Revenir à une version encore présente dans `releases/`, depuis ton poste :
 ssh -i ~/.ssh/guillaumedamiens_deploy deploy@<vps> bash -s -- website-v1.2.2-abc1234.jar < deploy/activate-release.sh
 ```
 
+Les changesets Liquibase qui ne font qu'ajouter des tables n'empêchent pas ce retour : l'ancien jar ignore les changesets qu'il ne connaît pas et Hibernate ne valide que ses propres tables (vérifié pour `014` à `018`). Les enlever de la base n'est utile que pour les rejouer autrement. Chaque changeset porte son `--rollback` ; à la main, dans une transaction, il faut supprimer ses tables puis sa ligne de `public.databasechangelog`. Exemple pour `014` à `018` :
+
+```sql
+BEGIN;
+DROP TABLE public.alert_mute, public.setting_change, public.telemetry_daily, public.setting, public.availability_hourly;
+DELETE FROM public.databasechangelog
+ WHERE author = 'gdamiens' AND id IN ('availability', 'settings', 'telemetry', 'setting-history', 'alert-mute');
+COMMIT;
+```
+
+Le jar suivant les recrée au démarrage. Avant un déploiement qui migre la base : `pg_dump -n public -Fc guillaumedamiens > avant-vX.Y.Z.dump`.
+
 Secrets GitHub du dépôt (ou de l'environnement `production`) :
 
 | Secret | Valeur |
@@ -150,6 +162,29 @@ Les apps **Linux et Windows** n'ont pas de SDK Google : elles se connectent par 
 Sans secret, `POST /api/auth/google/desktop` répond 503 et l'app desktop continue sans compte.
 
 La connexion se fait **uniquement avec Google** : il n'y a plus de comptes à mot de passe. Pour Bruno et les scripts, un admin crée un **jeton d'API personnel** (`gdpat_…`, 365 jours au plus) dans « Mon compte » de l'app, puis le met dans la variable secrète `apiToken` de l'environnement Bruno : la collection l'échange toute seule contre un JWT (`POST /api/auth/api-token`). On le révoque au même endroit.
+
+### Alertes sur le téléphone (ntfy)
+
+Le serveur vérifie chaque minute ce qui mérite un coup d'œil (GTFS en retard, PRIM coupé, quota presque épuisé, site ou certificat, disque, sécurité, tâche en échec, erreurs) et l'affiche dans l'administration. Pour le recevoir aussi sur le téléphone :
+
+1. Installer l'app **ntfy** et s'abonner à un sujet au nom impossible à deviner (par exemple `gd-admin-` suivi de 20 caractères aléatoires : sur ntfy.sh, qui connaît le nom lit les messages).
+2. Sous `application:` de `/etc/guillaumedamiens/application-prod.yml`, puis redémarrer le service :
+
+```yaml
+  alerts:
+    ntfy-url: https://ntfy.sh/gd-admin-xxxxxxxxxxxxxxxxxxxx
+    # ntfy-token: tk_…           # seulement pour un sujet protégé par un jeton
+```
+
+3. Dans l'administration, « Réglages & accès » → « Envoyer une notification de test ».
+
+Chaque matin à 8 h, un résumé discret de la veille arrive aussi sur ce sujet (utilisateurs, appels PRIM, erreurs du serveur et de l'app, alertes) ; `daily-summary: false` sous `alerts:` le coupe. Une alerte en cours peut être mise en sourdine depuis l'administration.
+
+Une alerte part quand elle est vue deux minutes de suite, puis « Résolu » quand elle a disparu deux minutes de suite. Un tap sur la notification ouvre l'administration. Les textes ne contiennent ni compte ni adresse.
+
+### Réglages à chaud
+
+Les versions minimales des apps, les fonctions coupées, le message pour tous, la part des invités dans les quotas, les budgets d'itinéraires et les limites de requêtes se changent dans l'administration (« Réglages & accès »), sans redémarrage : gardés dans la table `setting`, ils remplacent les valeurs de la configuration, qui restent les valeurs par défaut (« Revenir à la configuration »).
 
 ### App web
 

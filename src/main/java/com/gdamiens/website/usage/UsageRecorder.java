@@ -1,5 +1,6 @@
 package com.gdamiens.website.usage;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.utils.ParisTime;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -99,7 +100,10 @@ public class UsageRecorder {
 
     private final ConcurrentHashMap<LocalDate, byte[]> salts = new ConcurrentHashMap<>();
 
-    public UsageRecorder(NamedParameterJdbcTemplate jdbc, TransactionTemplate transaction, Clock clock) {
+    private final TaskJournal tasks;
+
+    public UsageRecorder(NamedParameterJdbcTemplate jdbc, TransactionTemplate transaction, Clock clock, TaskJournal tasks) {
+        this.tasks = tasks;
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.clock = clock;
@@ -197,7 +201,11 @@ public class UsageRecorder {
      */
     @Scheduled(cron = "0 10 0 * * *", zone = "Europe/Paris")
     @EventListener(ApplicationReadyEvent.class)
-    public synchronized void closeDays() {
+    public void closeDays() {
+        tasks.run("usage-close-days", this::closePastDays);
+    }
+
+    private synchronized void closePastDays() {
         flush();
         LocalDate today = today();
         try {
@@ -213,6 +221,7 @@ public class UsageRecorder {
                     new MapSqlParameterSource("days", HOURLY_DAYS));
             });
         } catch (DataAccessException e) {
+            tasks.failed(e);
             log.warn("Usage days not closed: {}", e.getMessage());
             return;
         }

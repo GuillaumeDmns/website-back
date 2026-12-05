@@ -1,0 +1,22 @@
+info:
+  name: "Stats - telemetry"
+  type: http
+  seq: 33
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/admin/stats/telemetry?days=30"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Ce que les apps envoient, additionné par jour (`days`) : `feature:<nom>`, `error:<version>:<type>@<fichier:ligne>`, `timing:<mesure>:<tranche>` (`le100` … `le10000`, `more`).
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

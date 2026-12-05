@@ -1,0 +1,26 @@
+info:
+  name: "Action - alert unmute"
+  type: http
+  seq: 42
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/admin/actions/alert-unmute"
+  body:
+    type: json
+    data: |-
+      { "id": "disk" }
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Envoie de nouveau une alerte en sourdine sur le téléphone.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

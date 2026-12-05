@@ -38,3 +38,18 @@ databaseChangeLog:
   - include:
       file: changes/013-usage-stats.sql
       relativeToChangelogFile: true
+  - include:
+      file: changes/014-availability.sql
+      relativeToChangelogFile: true
+  - include:
+      file: changes/015-settings.sql
+      relativeToChangelogFile: true
+  - include:
+      file: changes/016-telemetry.sql
+      relativeToChangelogFile: true
+  - include:
+      file: changes/017-setting-history.sql
+      relativeToChangelogFile: true
+  - include:
+      file: changes/018-alert-mute.sql
+      relativeToChangelogFile: true

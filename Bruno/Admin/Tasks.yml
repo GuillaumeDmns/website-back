@@ -1,0 +1,22 @@
+info:
+  name: "Tasks"
+  type: http
+  seq: 23
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/admin/tasks"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Les tâches de fond depuis le démarrage (en mémoire) : `task` (`gtfs-watch`, `vehicles-network`, `traffic`, `elevators`, `pages-log`, `quota-save`, `usage-close-days`, `sessions-cleanup`…), exécutions, échecs, dernier départ et sa durée, dernier succès, dernier échec et son erreur.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

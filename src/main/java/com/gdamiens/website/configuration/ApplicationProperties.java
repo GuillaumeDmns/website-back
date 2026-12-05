@@ -38,6 +38,8 @@ public class ApplicationProperties {
 
     private final Vehicles vehicles = new Vehicles();
 
+    private final Alerts alerts = new Alerts();
+
     /** Verified emails (Google) given {@code ROLE_ADMIN} when they sign in */
     private List<String> adminEmails = new ArrayList<>();
 
@@ -80,6 +82,10 @@ public class ApplicationProperties {
 
     public Vehicles getVehicles() {
         return vehicles;
+    }
+
+    public Alerts getAlerts() {
+        return alerts;
     }
 
     public RateLimit getRateLimit() {
@@ -360,6 +366,56 @@ public class ApplicationProperties {
 
         public void setNotice(Map<String, String> notice) {
             this.notice = notice;
+        }
+    }
+
+    /**
+     * The administration's alerts pushed to a phone ({@code supervision/Alerts}) through ntfy
+     */
+    public static class Alerts {
+
+        /** The ntfy topic's URL ({@code https://ntfy.sh/<secret topic>}); empty: no notification */
+        private String ntfyUrl = "";
+
+        /** An access token of the ntfy server, for a protected topic; empty: none */
+        private String ntfyToken = "";
+
+        /** The administration, opened from a notification */
+        private String adminUrl = "https://admin.guillaumedamiens.com/";
+
+        /** A summary of the day before pushed every morning at 8:00 (Paris) */
+        private boolean dailySummary = true;
+
+        public boolean isDailySummary() {
+            return dailySummary;
+        }
+
+        public void setDailySummary(boolean dailySummary) {
+            this.dailySummary = dailySummary;
+        }
+
+        public String getNtfyUrl() {
+            return ntfyUrl;
+        }
+
+        public void setNtfyUrl(String ntfyUrl) {
+            this.ntfyUrl = ntfyUrl;
+        }
+
+        public String getNtfyToken() {
+            return ntfyToken;
+        }
+
+        public void setNtfyToken(String ntfyToken) {
+            this.ntfyToken = ntfyToken;
+        }
+
+        public String getAdminUrl() {
+            return adminUrl;
+        }
+
+        public void setAdminUrl(String adminUrl) {
+            this.adminUrl = adminUrl;
         }
     }
 

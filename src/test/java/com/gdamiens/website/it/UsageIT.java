@@ -66,13 +66,15 @@ class UsageIT extends IntegrationTest {
     @Test
     void madeUpPathsAreCountedTogetherAndARefusedRequestUnderItsRoute() {
         String madeUp = "scan-" + UUID.randomUUID();
-        api.get("/api/" + madeUp);
-        api.get("/api/v2/" + madeUp + "/again");
+        for (int i = 0; i < 5; i++) {
+            api.get("/api/" + madeUp + i);
+            api.get("/api/v2/" + madeUp + "/again");
+        }
         api.get("/api/v2/traffic");
 
         JsonNode usage = admin().api().get("/api/admin/stats/usage?days=1").json();
 
-        assertThat(endpoint(usage, "GET (unknown)").path("requests").asInt()).isGreaterThanOrEqualTo(2);
+        assertThat(endpoint(usage, "GET (unknown)").path("requests").asInt()).isGreaterThanOrEqualTo(10);
         assertThat(usage.path("endpoints").toString()).doesNotContain(madeUp);
         // Without a token: refused before its controller, still its route
         assertThat(endpoint(usage, "GET /api/v2/traffic").path("clientErrors").asInt()).isGreaterThanOrEqualTo(1);
@@ -94,7 +96,8 @@ class UsageIT extends IntegrationTest {
     void countsTheDevicesOfTheDayPerPlatformAndVersion() {
         String version = "9." + (int) (Math.random() * 90) + ".0";
         for (int i = 0; i < 2; i++) {
-            Api device = guest().withHeader(UsageFilter.PLATFORM_HEADER, "android").withHeader(UsageFilter.VERSION_HEADER, version);
+            Api device = guest().withHeader(UsageFilter.PLATFORM_HEADER, "android").withHeader(UsageFilter.VERSION_HEADER, version)
+                .withHeader(UsageFilter.OS_HEADER, "android-" + version.replace(".", "")).withHeader(UsageFilter.DEVICE_HEADER, "tablet");
             device.get("/api/v2/traffic");
             device.get("/api/v2/traffic");
         }
@@ -104,6 +107,9 @@ class UsageIT extends IntegrationTest {
 
         // Each device once, however many requests it made
         assertThat(metric(audience, "version:" + version)).isEqualTo(2);
+        assertThat(metric(audience, "release:android/" + version)).isEqualTo(2);
+        assertThat(metric(audience, "os:android-" + version.replace(".", ""))).isEqualTo(2);
+        assertThat(metric(audience, "device:tablet")).isGreaterThanOrEqualTo(2);
         assertThat(metric(audience, "active:guest")).isGreaterThanOrEqualTo(2);
         assertThat(metric(audience, "active:account")).isGreaterThanOrEqualTo(1);
         assertThat(metric(audience, "platform:web")).isGreaterThanOrEqualTo(1);

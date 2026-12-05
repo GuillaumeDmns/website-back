@@ -24,8 +24,8 @@ import java.util.regex.Pattern;
 
 /**
  * Counts every {@code /api/**} request for the administration ({@link UsageRecorder}): its route, the kind of caller,
- * its status and time; the account or guest device active today; the app's platform and version
- * ({@code X-App-Platform}, {@code X-App-Version} headers). Placed after the JWT authentication so that the caller is
+ * its status and time; the account or guest device active today; the app's platform, version and system
+ * ({@code X-App-Platform}, {@code X-App-Version}, {@code X-App-OS} headers). Placed after the JWT authentication so that the caller is
  * known, and before the rate limiting so that its refusals are counted.
  */
 public class UsageFilter extends OncePerRequestFilter {
@@ -33,6 +33,12 @@ public class UsageFilter extends OncePerRequestFilter {
     public static final String PLATFORM_HEADER = "X-App-Platform";
 
     public static final String VERSION_HEADER = "X-App-Version";
+
+    /** The device's system and its major version ({@code android-16}, {@code ios-26}, {@code web-chrome}) */
+    public static final String OS_HEADER = "X-App-OS";
+
+    /** The kind of device, from its screen ({@code phone}, {@code tablet}, {@code desktop}): never its model */
+    public static final String DEVICE_HEADER = "X-App-Device";
 
     /** Counted together: the requests to no route of the API (scans, made-up paths), which must not each be a row */
     static final String UNKNOWN_ROUTE = "(unknown)";
@@ -96,6 +102,18 @@ public class UsageFilter extends OncePerRequestFilter {
                 if (version != null) {
                     recorder.member("version:" + version, identity);
                 }
+                if (platform != null && version != null) {
+                    // A version per platform: a minimum version is set per platform
+                    recorder.member("release:" + platform + "/" + version, identity);
+                }
+                String os = headerValue(request.getHeader(OS_HEADER));
+                if (os != null) {
+                    recorder.member("os:" + os, identity);
+                }
+                String device = headerValue(request.getHeader(DEVICE_HEADER));
+                if (device != null) {
+                    recorder.member("device:" + device, identity);
+                }
             }
         }
     }
@@ -131,7 +149,7 @@ public class UsageFilter extends OncePerRequestFilter {
     }
 
     /** A short, plain value of the app's headers ({@code android}, {@code 0.4.0-12}), null otherwise */
-    static String headerValue(String value) {
+    public static String headerValue(String value) {
         if (value == null) {
             return null;
         }

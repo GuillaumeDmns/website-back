@@ -127,4 +127,53 @@ class AdminIT extends IntegrationTest {
             .findFirst().orElseThrow()
             .path("calls").asInt();
     }
+
+    @Test
+    void journalsTheBackgroundTasks() {
+        Api admin = admin().api();
+        admin.post("/api/admin/actions/sessions-cleanup");
+
+        JsonNode tasks = admin.get("/api/admin/tasks").json();
+
+        JsonNode cleanup = tasks.values().stream().filter(task -> "sessions-cleanup".equals(task.path("task").asString()))
+            .findFirst().orElseThrow();
+        assertThat(cleanup.path("runs").asLong()).isGreaterThanOrEqualTo(1);
+        assertThat(cleanup.path("failures").asLong()).isZero();
+        assertThat(cleanup.path("lastSuccess").isNull()).isFalse();
+        assertThat(cleanup.path("running").asBoolean()).isFalse();
+        assertThat(guest().get("/api/admin/tasks").status()).isEqualTo(403);
+    }
+
+    @Test
+    void showsTheWarningsAndErrorsLoggedUntilCleared() {
+        Api admin = admin().api();
+        // The tests' stop zones answer 404 at startup: "Stop towns unavailable..."
+        JsonNode logs = admin.get("/api/admin/logs").json();
+        assertThat(logs.path("since").isNull()).isFalse();
+        assertThat(logs.path("perHour").isArray()).isTrue();
+        logs.path("entries").values().forEach(entry -> {
+            assertThat(entry.path("level").asString()).isIn("WARN", "ERROR");
+            assertThat(entry.path("count").asLong()).isPositive();
+        });
+
+        JsonNode cleared = admin.post("/api/admin/actions/logs-clear").json();
+
+        assertThat(cleared.path("count").asInt()).isGreaterThanOrEqualTo(0);
+        assertThat(admin.get("/api/admin/logs").json().path("since").asString()).isNotEqualTo(logs.path("since").asString());
+        assertThat(guest().get("/api/admin/logs").status()).isEqualTo(403);
+        assertThat(guest().post("/api/admin/actions/logs-clear").status()).isEqualTo(403);
+    }
+
+    @Test
+    void describesTheRealTime() {
+        JsonNode realtime = admin().api().get("/api/admin/realtime").json();
+
+        assertThat(realtime.path("vehicles").has("enabled")).isTrue();
+        assertThat(realtime.path("vehicles").path("lines").asInt()).isGreaterThanOrEqualTo(0);
+        JsonNode pacing = realtime.path("pacing");
+        assertThat(pacing.path("limit").asInt()).isPositive();
+        assertThat(pacing.path("earned").asInt()).isBetween(0, pacing.path("limit").asInt());
+        assertThat(pacing.path("networkSeconds").asLong()).isBetween(60L, 100L);
+        assertThat(guest().get("/api/admin/realtime").status()).isEqualTo(403);
+    }
 }

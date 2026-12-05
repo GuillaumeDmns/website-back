@@ -1,0 +1,22 @@
+info:
+  name: "Action - clear logs"
+  type: http
+  seq: 25
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/admin/actions/logs-clear"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Oublie les avertissements et erreurs journalisés jusqu'ici (une fois lus) ; `count` : groupes effacés.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

@@ -1,0 +1,28 @@
+info:
+  name: "Settings - set"
+  type: http
+  seq: 28
+
+http:
+  method: PUT
+  url: "{{baseUrl}}/api/admin/settings/apps.notice"
+  body:
+    type: json
+    data: |-
+      {
+        "value": { "fr": "Maintenance ce soir de 22 h à 23 h" }
+      }
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Fixe un réglage maintenant et pour la suite (`{ "value": … }`, 400 `invalid_setting` si la valeur est fausse) ; changer un budget ou une limite remet les compteurs de tous à zéro.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

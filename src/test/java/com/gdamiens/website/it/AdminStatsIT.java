@@ -137,6 +137,51 @@ class AdminStatsIT extends IntegrationTest {
     }
 
     @Test
+    void keepsTheAvailabilityPerHour() {
+        EXTERNAL.on("/site/", Response.json("{}"));
+        EXTERNAL.on("/site/down", Response.status(503));
+        Api admin = admin().api();
+        // A site check (at most once a minute, maybe done by another test) and a PRIM call
+        admin.get("/api/admin/stats/sites");
+        admin.post("/api/admin/actions/traffic");
+
+        JsonNode hours = admin.get("/api/admin/stats/availability?days=1").json().path("hours");
+
+        JsonNode prim = hours.values().stream().filter(hour -> "prim:DISRUPTIONS_BULK".equals(hour.path("target").asString()))
+            .reduce((first, last) -> last).orElseThrow();
+        assertThat(prim.path("checks").asInt()).isGreaterThanOrEqualTo(1);
+        assertThat(prim.path("totalMillis").asLong()).isGreaterThanOrEqualTo(0);
+        JsonNode down = hours.values().stream().filter(hour -> hour.path("target").asString().startsWith("site:")
+            && hour.path("target").asString().endsWith("/site/down")).reduce((first, last) -> last).orElseThrow();
+        assertThat(down.path("failures").asInt()).isEqualTo(down.path("checks").asInt()).isPositive();
+        assertThat(guest().get("/api/admin/stats/availability").status()).isEqualTo(403);
+    }
+
+    @Test
+    void addsUpWhatTheAppsSend() {
+        Api device = guest();
+        Map<String, Object> batch = Map.of("features", Map.of("go", 2), "errors",
+            List.of(Map.of("kind", "StateError", "where", "lib/features/go/go_page.dart:120", "count", 1)),
+            "timings", Map.of("startup", List.of(300)));
+
+        assertThat(device.post("/api/v2/telemetry", batch).status()).isEqualTo(204);
+        assertThat(guest().post("/api/v2/telemetry", batch).status()).isEqualTo(204);
+        assertThat(api.post("/api/v2/telemetry", batch).status()).isEqualTo(401);
+
+        JsonNode metrics = admin().api().get("/api/admin/stats/telemetry?days=1").json().path("metrics");
+        assertThat(count(metrics, "feature:go")).isGreaterThanOrEqualTo(4);
+        assertThat(count(metrics, "timing:startup:le500")).isGreaterThanOrEqualTo(2);
+        // The guests send no version here
+        assertThat(count(metrics, "error:unknown:StateError@lib/features/go/go_page.dart:120")).isGreaterThanOrEqualTo(2);
+        assertThat(guest().get("/api/admin/stats/telemetry").status()).isEqualTo(403);
+    }
+
+    private static long count(JsonNode metrics, String metric) {
+        return metrics.values().stream().filter(entry -> metric.equals(entry.path("metric").asString()) && TODAY.equals(entry.path("day").asString()))
+            .mapToLong(entry -> entry.path("count").asLong()).sum();
+    }
+
+    @Test
     void fetchesTheTrafficNow() {
         Api admin = admin().api();
 

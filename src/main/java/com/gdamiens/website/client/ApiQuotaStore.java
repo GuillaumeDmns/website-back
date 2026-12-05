@@ -1,5 +1,6 @@
 package com.gdamiens.website.client;
 
+import com.gdamiens.website.supervision.TaskJournal;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +30,10 @@ public class ApiQuotaStore {
 
     private final NamedParameterJdbcTemplate jdbc;
 
-    public ApiQuotaStore(ApiQuota apiQuota, NamedParameterJdbcTemplate jdbc) {
+    private final TaskJournal tasks;
+
+    public ApiQuotaStore(ApiQuota apiQuota, NamedParameterJdbcTemplate jdbc, TaskJournal tasks) {
+        this.tasks = tasks;
         this.apiQuota = apiQuota;
         this.jdbc = jdbc;
     }
@@ -53,6 +57,10 @@ public class ApiQuotaStore {
     @Scheduled(initialDelay = 30, fixedDelay = 30, timeUnit = TimeUnit.SECONDS)
     @PreDestroy
     public void save() {
+        tasks.run("quota-save", this::saveCounts);
+    }
+
+    private void saveCounts() {
         LocalDate day = apiQuota.day();
         try {
             for (ApiQuota.FeatureUsage usage : apiQuota.featureUsage()) {
@@ -67,6 +75,7 @@ public class ApiQuotaStore {
                         .addValue("api", usage.api().name()).addValue("calls", usage.calls()).addValue("guest", usage.guestCalls()));
             }
         } catch (DataAccessException e) {
+            tasks.failed(e);
             log.warn("PRIM call counts not saved: {}", e.getMessage());
         }
     }

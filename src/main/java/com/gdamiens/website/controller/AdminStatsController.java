@@ -77,6 +77,20 @@ public class AdminStatsController {
         return adminStatsService.usage(days);
     }
 
+    @GetMapping("/telemetry")
+    @Operation(summary = "What the apps sent per day over [days]: features used, errors (version, type, place in the code), timings in buckets",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public AdminStatsService.Telemetry getTelemetry(@RequestParam(defaultValue = "30") int days) {
+        return adminStatsService.telemetry(days);
+    }
+
+    @GetMapping("/availability")
+    @Operation(summary = "Monitored sites (checked every minute) and PRIM APIs (each call) per hour over [days] (90 at most): checks, failures, total and longest time",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public AdminStatsService.AvailabilityHistory getAvailability(@RequestParam(defaultValue = "7") int days) {
+        return adminStatsService.availability(days);
+    }
+
     @GetMapping("/audience")
     @Operation(summary = "Distinct accounts, guest devices, platforms, app versions and site visitors per day; page views, top pages and referring sites over [days]",
         security = @SecurityRequirement(name = "Auth. Token"))

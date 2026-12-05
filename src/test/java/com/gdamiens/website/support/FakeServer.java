@@ -25,9 +25,12 @@ import java.util.function.Function;
  */
 public final class FakeServer implements AutoCloseable {
 
-    /** @param form fields of a form body ({@code application/x-www-form-urlencoded}), empty for any other one */
+    /**
+     * @param form fields of a form body ({@code application/x-www-form-urlencoded}), empty for any other one
+     * @param body the body as sent, as text
+     */
     public record Request(String method, String path, Map<String, List<String>> query, Map<String, List<String>> headers,
-                          Map<String, List<String>> form) {
+                          Map<String, List<String>> form, String body) {
 
         public String param(String name) {
             List<String> values = query.get(name);
@@ -140,7 +143,7 @@ public final class FakeServer implements AutoCloseable {
             boolean form = contentType != null && contentType.startsWith("application/x-www-form-urlencoded");
             URI uri = exchange.getRequestURI();
             Request request = new Request(exchange.getRequestMethod(), uri.getPath(), Query.parse(uri.getRawQuery()),
-                Map.copyOf(exchange.getRequestHeaders()), form ? Query.parse(sent) : Map.of());
+                Map.copyOf(exchange.getRequestHeaders()), form ? Query.parse(sent) : Map.of(), sent);
             requests.add(request);
 
             Function<Request, Response> handler = route(uri.getPath());

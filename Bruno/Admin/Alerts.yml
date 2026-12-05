@@ -1,0 +1,22 @@
+info:
+  name: "Alerts"
+  type: http
+  seq: 30
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/admin/alerts"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Ce qui demande un coup d'œil (recalculé chaque minute) : `alerts` (`id` stable, `kind`, `tone` `warn`/`bad`, `text`, `since`), `raised` (trouvées deux fois de suite, poussées par ntfy), `history` des alertes levées et résolues, `notifies` (ntfy configuré).
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

@@ -85,4 +85,21 @@ class TrafficIT extends IntegrationTest {
         assertThat(EXTERNAL.requests("/elevators").size()).isLessThanOrEqualTo(1);
         assertThat(EXTERNAL.requests("/prim/v2/navitia/traffic_reports")).isEmpty();
     }
+
+    @Test
+    void showsTheAdministrationTheTrafficWithoutFetchingIt() {
+        Api admin = admin().api();
+        int fetches = EXTERNAL.requests("/prim/disruptions_bulk/disruptions/v2").size();
+
+        admin.get("/api/admin/traffic");
+
+        // Read every minute by the administration: never a disruptions_bulk call of its own
+        assertThat(EXTERNAL.requests("/prim/disruptions_bulk/disruptions/v2")).hasSize(fetches);
+        user.get("/api/v2/traffic");
+        JsonNode after = admin.get("/api/admin/traffic").json();
+        assertThat(after.path("snapshotAt").isNull()).isFalse();
+        assertThat(after.path("lines").values().stream().map(line -> line.path("line").path("name").asString()))
+            .containsExactly("1", "A", "38");
+        assertThat(guest().get("/api/admin/traffic").status()).isEqualTo(403);
+    }
 }
