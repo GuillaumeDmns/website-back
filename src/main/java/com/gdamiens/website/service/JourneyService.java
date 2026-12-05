@@ -152,6 +152,28 @@ public class JourneyService {
         return new JourneyPlan(withGtfsShapes(plan.journeys()), plan.earlier(), plan.later());
     }
 
+    /**
+     * The walking path from {@code from} to {@code to}, leaving now: GO's walk to its next stop (or to the end) again
+     * for a traveller who left it, the rest of the journey kept. Empty when Navitia has none.
+     */
+    public Optional<JourneyOption> walk(String from, String to, WalkingSpeed walkingSpeed) {
+        JsonNode response;
+        try {
+            response = navitiaClient.planWalkingPath(toNavitiaPlace(from), toNavitiaPlace(to), null,
+                walkingSpeed == null ? null : walkingSpeed.metersPerSecond);
+        } catch (NavitiaException e) {
+            if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
+                return Optional.empty();
+            }
+            if (e.getStatusCode().is4xxClientError()) {
+                throw new CustomException("Walking path request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
+            }
+            throw new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+        }
+        JsonNode journey = response.path("journeys").path(0);
+        return journey.isMissingNode() ? Optional.empty() : Optional.of(NavitiaJourneys.toJourney(journey, networkService.getLines()));
+    }
+
     /** A search and the minute it is for (now when the query has no time) */
     private record CachedSearch(JourneyQuery query, Instant minute) {
     }

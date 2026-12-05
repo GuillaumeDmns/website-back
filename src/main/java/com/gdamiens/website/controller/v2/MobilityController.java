@@ -4,6 +4,7 @@ import com.gdamiens.website.utils.ParisTime;
 import com.gdamiens.website.controller.object.v2.DepartedRide;
 import com.gdamiens.website.controller.object.v2.BikeStation;
 import com.gdamiens.website.controller.object.v2.Disruption;
+import com.gdamiens.website.controller.object.v2.JourneyOption;
 import com.gdamiens.website.controller.object.v2.JourneyPlan;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LinePaths;
@@ -130,6 +131,21 @@ public class MobilityController {
         @Parameter(description = "Vélib allowed before and after public transport") @RequestParam(defaultValue = "false") boolean bikeShare) {
         usageBudgets.consumeJourney(authentication, request.getRemoteAddr());
         return journeyService.plan(new JourneyQuery(from, to, datetime, arriveBy, modes, wheelchair, walkingSpeed, maxTransfers, bikeShare));
+    }
+
+    @GetMapping("/journeys/walk")
+    @Operation(summary = "The walking path between two places, leaving now: GO's walk again for a traveller off it, as a journey of one "
+        + "walking section (counted in the caller's daily journey searches); 404 when there is none",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public JourneyOption getWalk(
+        @Parameter(hidden = true) Authentication authentication,
+        @Parameter(hidden = true) HttpServletRequest request,
+        @Parameter(description = "lat,lon or stop area id", example = "48.8443,2.3730") @RequestParam String from,
+        @Parameter(description = "lat,lon or stop area id", example = "IDFM:71264") @RequestParam String to,
+        @RequestParam(defaultValue = "NORMAL") WalkingSpeed walkingSpeed) {
+        usageBudgets.consumeJourney(authentication, request.getRemoteAddr());
+        return journeyService.walk(from, to, walkingSpeed)
+            .orElseThrow(() -> new CustomException("No walking path between these places", HttpStatus.NOT_FOUND));
     }
 
     @GetMapping("/search")

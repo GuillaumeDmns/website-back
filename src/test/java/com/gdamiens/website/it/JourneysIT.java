@@ -89,6 +89,28 @@ class JourneysIT extends IntegrationTest {
     }
 
     @Test
+    void givesAWalkAgainFromWhereTheTravellerIs() {
+        Api user = newUser().api();
+
+        JsonNode walk = user.get("/api/v2/journeys/walk?from=48.86,2.34&to=IDFM:70002&walkingSpeed=SLOW").json();
+
+        assertThat(walk.path("sections").values().stream().map(section -> section.path("kind").asString())).containsExactly("WALK");
+        assertThat(walk.path("sections").path(0).path("length").asInt()).isEqualTo(2600);
+        Request request = EXTERNAL.requests("/prim/v2/navitia/journeys").stream()
+            .filter(sent -> "only".equals(sent.param("direct_path"))).toList().getLast();
+        // Where the traveller is, not on the searches' grid
+        assertThat(request.param("from")).isEqualTo("2.34;48.86");
+        assertThat(request.param("to")).isEqualTo("stop_area:IDFM:70002");
+        assertThat(request.param("direct_path_mode[]")).isEqualTo("walking");
+        assertThat(request.param("walking_speed")).isEqualTo("0.9");
+        assertThat(request.param("_access_points")).isEqualTo("true");
+
+        assertThat(user.get("/api/v2/journeys/walk?from=somewhere&to=IDFM:70002").status()).isEqualTo(400);
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"no_solution\",\"message\":\"no solution found\"}}"));
+        assertThat(user.get("/api/v2/journeys/walk?from=48.86,2.34&to=IDFM:70002").status()).isEqualTo(404);
+    }
+
+    @Test
     void refusesUnknownPlaces() {
         Api user = newUser().api();
 
