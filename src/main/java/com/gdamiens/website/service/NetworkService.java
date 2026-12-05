@@ -5,6 +5,7 @@ import com.gdamiens.website.controller.object.v2.Entrance;
 import com.gdamiens.website.controller.object.v2.LineBranch;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LineDirection;
+import com.gdamiens.website.controller.object.v2.LinePaths;
 import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.Quay;
 import com.gdamiens.website.controller.object.v2.StopAreaDetail;
@@ -13,6 +14,7 @@ import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.model.IDFMRoute;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
+import com.gdamiens.website.repository.NetworkRepository.LinePathRow;
 import com.gdamiens.website.repository.NetworkRepository.PatternStop;
 import com.gdamiens.website.repository.NetworkRepository.QuayRow;
 import com.gdamiens.website.repository.NetworkRepository.RouteRow;
@@ -30,6 +32,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -65,12 +68,15 @@ public class NetworkService {
 
     private final TtlCache<String, Optional<StopAreaDetail>> stopAreaCache = new TtlCache<>(Duration.ofHours(1), 5000);
 
+    private final TtlCache<String, List<LinePaths>> guidedPathsCache = new TtlCache<>(Duration.ofHours(6), 1);
+
     /** A new GTFS replaced the previous one: lines, stop areas and branches are read again */
     @EventListener(GtfsImportedEvent.class)
     public void onGtfsImported() {
         linesCache.invalidateAll();
         lineDetailCache.invalidateAll();
         stopAreaCache.invalidateAll();
+        guidedPathsCache.invalidateAll();
     }
 
     public NetworkService(NetworkRepository networkRepository) {
@@ -120,6 +126,39 @@ public class NetworkService {
      */
     public List<StopAreaSummary> getStopAreasInBox(double minLat, double minLon, double maxLat, double maxLon, int limit) {
         return withLines(networkRepository.findStopAreasInBox(minLat, minLon, maxLat, maxLon, limit));
+    }
+
+    /**
+     * The paths of every metro, RER, train, tram and cable car line, the whole network: the apps' map draws them under
+     * its stops
+     */
+    public List<LinePaths> getGuidedLinePaths() {
+        return guidedPathsCache.get("all", k -> toLinePaths(networkRepository.findGuidedLinePaths()));
+    }
+
+    /**
+     * The paths of the bus lines crossing a box, cut to it; not the replacement buses (they would draw their train's
+     * badge where it doesn't run)
+     */
+    public List<LinePaths> getBusPathsInBox(double minLat, double minLon, double maxLat, double maxLon) {
+        return toLinePaths(networkRepository.findBusPathsInBox(minLat, minLon, maxLat, maxLon));
+    }
+
+    /** One entry per line, its paths together, in the lines' order; lines unknown or replacing another left out */
+    private List<LinePaths> toLinePaths(List<LinePathRow> rows) {
+        Map<String, LineSummary> lines = getLines();
+        Map<String, List<List<double[]>>> paths = new LinkedHashMap<>();
+        for (LinePathRow row : rows) {
+            LineSummary line = lines.get(IDFMRoute.toLineId(row.routeId()));
+            if (line != null && !line.replacement()) {
+                paths.computeIfAbsent(line.id(), id -> new ArrayList<>()).addAll(GeoJson.lineStrings(row.geoJson()));
+            }
+        }
+        return paths.entrySet().stream()
+            .filter(entry -> !entry.getValue().isEmpty())
+            .map(entry -> new LinePaths(lines.get(entry.getKey()), List.copyOf(entry.getValue())))
+            .sorted(Comparator.comparing(LinePaths::line, LINE_ORDER))
+            .toList();
     }
 
     private List<StopAreaSummary> withLines(List<StopAreaRow> rows) {

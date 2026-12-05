@@ -60,6 +60,51 @@ class NetworkIT extends IntegrationTest {
     }
 
     @Test
+    void drawsTheGuidedLinesOfTheWholeNetwork() {
+        JsonNode lines = user.get("/api/v2/line-paths").json();
+
+        // Metro first, no bus (nor the RER A's replacement buses, which wear its badge)
+        assertThat(lines.values().stream().map(entry -> entry.path("line").path("name").asString())).containsExactly("1", "A");
+        assertThat(lines.path(1).path("line").path("mode").asString()).isEqualTo("RER");
+        // Each way and every branch drawn once: the trunk with the longer branch, then what the other adds (from
+        // Vincennes only), then the bits of the express trains' path off the others' (the fixture's bends between stops)
+        JsonNode rerA = lines.path(1).path("paths");
+        assertThat(ends(rerA.path(0))).containsExactlyInAnyOrder(MiniGtfs.CHATELET, MiniGtfs.FONTENAY);
+        assertThat(rerA.values().stream().map(NetworkIT::ends).filter(ends -> ends.contains(MiniGtfs.JOINVILLE)))
+            .containsExactly(List.of(MiniGtfs.VINCENNES, MiniGtfs.JOINVILLE));
+        assertThat(rerA.values().stream().map(NetworkIT::ends).filter(ends -> ends.contains(MiniGtfs.CHATELET))).hasSize(1);
+        // The metro's two ways: one path
+        assertThat(lines.path(0).path("paths").size()).isEqualTo(1);
+    }
+
+    @Test
+    void drawsTheBusLinesOfABoxCutToIt() {
+        // Around Châtelet and Gare de Lyon
+        JsonNode lines = user.get("/api/v2/line-paths/bus?minLat=48.84&minLon=2.34&maxLat=48.87&maxLon=2.38").json();
+
+        assertThat(lines.values().stream().map(entry -> entry.path("line").path("name").asString())).containsExactly("38", "N11");
+        // Cut to the box: the N11 stops at its edge on its way to Nation
+        lines.values().forEach(entry -> entry.path("paths").values().forEach(path -> path.values().forEach(point -> {
+            assertThat(point.path(0).asDouble()).isBetween(2.34 - 1e-6, 2.38 + 1e-6);
+            assertThat(point.path(1).asDouble()).isBetween(48.84 - 1e-6, 48.87 + 1e-6);
+        })));
+
+        // Wider than a few streets, or upside down
+        assertThat(user.get("/api/v2/line-paths/bus?minLat=48.8&minLon=2.3&maxLat=48.95&maxLon=2.38").status()).isEqualTo(400);
+        assertThat(user.get("/api/v2/line-paths/bus?minLat=48.87&minLon=2.34&maxLat=48.84&maxLon=2.38").status()).isEqualTo(400);
+    }
+
+    /** The stop areas at both ends of a path, within 50 m */
+    private static List<String> ends(JsonNode path) {
+        return List.of(path.path(0), path.path(path.size() - 1)).stream()
+            .map(point -> MiniGtfs.STOP_AREAS.values().stream()
+                .filter(stop -> Math.abs(stop.lat() - point.path(1).asDouble()) < 0.0005 && Math.abs(stop.lon() - point.path(0).asDouble()) < 0.0005)
+                .map(MiniGtfs.Stop::id)
+                .findFirst().orElse("?"))
+            .toList();
+    }
+
+    @Test
     void refusesInvalidPositions() {
         assertThat(user.get("/api/v2/nearby?lat=100&lon=2.3").status()).isEqualTo(400);
         Api.Response notANumber = user.get("/api/v2/nearby?lat=abc&lon=2.3");

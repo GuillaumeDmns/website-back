@@ -1,0 +1,21 @@
+info:
+  name: "Line paths"
+  type: http
+  seq: 32
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/v2/line-paths"
+  auth: inherit
+
+docs:
+  content: |-
+    Tracés de toutes les lignes de métro, RER, train, tram et téléphérique (le réseau que la carte d'accueil dessine sous ses arrêts), chacun sans ce qu'un autre dessine déjà (les deux sens, les services partiels, le tronc commun des branches). Calculés à l'import du GTFS (`gtfs.line_paths`).
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
