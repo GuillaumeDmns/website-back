@@ -89,6 +89,8 @@ public class NavitiaClient extends PrimClient {
             .queryParam("to", to)
             .queryParam("direct_path", "only")
             .queryParam("direct_path_mode[]", "walking")
+            // The station entrances walked through, as for the journeys
+            .queryParam("_access_points", true)
             .queryParamIfPresent("datetime", Optional.ofNullable(datetime))
             .queryParamIfPresent("walking_speed", Optional.ofNullable(walkingSpeed));
         return get(ApiQuota.Feature.WALKING_PATHS, builder);
