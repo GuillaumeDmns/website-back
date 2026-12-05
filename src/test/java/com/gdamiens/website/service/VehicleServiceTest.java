@@ -716,6 +716,50 @@ class VehicleServiceTest {
     }
 
     @Test
+    void aVehicleFasterThanTheScheduleBetweenTwoStopsIsShownOnce() {
+        // The N52 at Mairie de Levallois (S2) at 02:15:20 and Vaillant-Couturier (S3) at 02:15:48 on 5 December 2026:
+        // 28 s for the 60 s of the schedule, taken for two buses, one without Vaillant-Couturier, one with it alone
+        metroRides(120, 60, 180, 120);
+        feed(METRO_LINE, metro(callAt(S2, 20), callAt(S3, 48), callAt(S4, 228), callAt(S5, 348)), mixedLater());
+
+        Vehicle vehicle = single(service.getVehicles(METRO_LINE));
+
+        assertThat(vehicle.toStopId()).isEqualTo(S2.id());
+        assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("S2", "S3", "S4", "S5");
+    }
+
+    @Test
+    void aVehicleSlowerThanTheScheduleBetweenTwoStopsIsShownOnce() {
+        // The 26 at Atlas (S2) at 12:06:24, Buttes Chaumont (S3) at 12:08:44 and Pyrénées - Belleville (S4) at
+        // 12:11:13 on 5 December 2026: 140 s for the minute of the schedule, then 149 s for its 3 minutes
+        metroRides(120, 60, 180, 120);
+        feed(METRO_LINE, metro(callAt(S2, 20), callAt(S3, 160), callAt(S4, 309)), mixedLater());
+
+        Vehicle vehicle = single(service.getVehicles(METRO_LINE));
+
+        assertThat(vehicle.toStopId()).isEqualTo(S2.id());
+        assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("S2", "S3", "S4");
+    }
+
+    @Test
+    void theRatpBusesJourneysAreAlwaysPassagesPerStop() {
+        // Their journeys mix buses, often with too few calls to look out of order: this one lists a bus at S1 and
+        // the bus at S3 half an hour later
+        metroRides(70);
+        feed(METRO_LINE,
+            new Journey("MeC_Bus_PC:VehicleJourney::20261205.6.R.C09002:LOC", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S1, 60), callAt(S3, 1800))),
+            new Journey("MeC_Bus_PC:VehicleJourney::20261205.7.R.C09002:LOC", METRO_LINE, "S5", "IDFM:15", null, List.of(callAt(S2, 30), callAt(S3, 100))));
+
+        List<Vehicle> vehicles = service.getVehicles(METRO_LINE);
+
+        assertThat(vehicles).isNotEmpty().allSatisfy(vehicle -> {
+            assertThat(vehicle.id()).doesNotStartWith("MeC_Bus_PC:");
+            assertThat(vehicle.calls()).extracting(VehicleCall::stopName).doesNotContainSequence("S1", "S3");
+        });
+        assertThat(vehicles).anySatisfy(vehicle -> assertThat(vehicle.calls()).extracting(VehicleCall::stopName).containsExactly("S2", "S3"));
+    }
+
+    @Test
     void theMetro3IsFollowedStopByStopWithoutGoingBackInTimeNorJumpingToTheTrainBehind() throws Exception {
         // The passages per stop of the Métro 3 on 27 November 2026 at 19:54:06 UTC, with the rides of its schedule
         JsonNode fixture = JSON.readTree(getClass().getResourceAsStream("/prim/metro3-passages.json"));
@@ -763,17 +807,24 @@ class VehicleServiceTest {
             List<VehicleCall> calls = vehicle.calls();
             Map<String, Integer> times = fromStart.get(vehicle.direction());
             for (int k = 1; k < calls.size(); k++) {
-                // At most one and a half of the usual ride, and 30 s: the train behind comes minutes later
-                int usual = times.get(calls.get(k).stopId()) - times.get(calls.get(k - 1).stopId());
-                assertThat(Duration.between(calls.get(k - 1).expectedAt(), calls.get(k).expectedAt()))
-                    .as("%s to %s", calls.get(k - 1).stopName(), calls.get(k).stopName())
-                    .isLessThanOrEqualTo(Duration.ofSeconds(usual * 3L / 2 + 30));
+                // At most one and a half of the usual ride, and 30 s: the train behind comes minutes later; a passage
+                // at a stop whose ride the feed got wrong lies between two of the train's passages that close
+                boolean close = closeEnough(calls, times, k - 1, k)
+                    || (k + 1 < calls.size() && closeEnough(calls, times, k - 1, k + 1))
+                    || (k >= 2 && closeEnough(calls, times, k - 2, k));
+                assertThat(close).as("%s to %s", calls.get(k - 1).stopName(), calls.get(k).stopName()).isTrue();
             }
             for (VehicleCall call : calls) {
                 assertThat(passages.add(vehicle.direction() + "|" + call.stopId() + "|" + call.expectedAt()))
                     .as("passage at %s at %s taken twice", call.stopName(), call.expectedAt()).isTrue();
             }
         }
+    }
+
+    /** From call [from] to call [to] in at most one and a half of the usual ride and 30 s */
+    private static boolean closeEnough(List<VehicleCall> calls, Map<String, Integer> times, int from, int to) {
+        int usual = times.get(calls.get(to).stopId()) - times.get(calls.get(from).stopId());
+        return Duration.between(calls.get(from).expectedAt(), calls.get(to).expectedAt()).compareTo(Duration.ofSeconds(usual * 3L / 2 + 30)) <= 0;
     }
 
     private static void inTimeOrder(Vehicle vehicle) {
@@ -794,11 +845,19 @@ class VehicleServiceTest {
 
     /** The metro line's schedule: [seconds] from stop to stop, both ways */
     private void metroRides(int seconds) {
+        metroRides(seconds, seconds, seconds, seconds);
+    }
+
+    /** The metro line's schedule: [seconds] from each stop to the next, from S1 to S5, the same back */
+    private void metroRides(int... seconds) {
         List<List<StopRef>> trips = List.of(List.of(S1, S2, S3, S4, S5), List.of(S5, S4, S3, S2, S1));
         for (int t = 0; t < trips.size(); t++) {
+            int time = 8 * 3600;
             for (int i = 0; i < trips.get(t).size(); i++) {
-                int time = 8 * 3600 + i * seconds;
                 metroSchedule.add(new ScheduledCallRow("M-" + t, null, trips.get(t).get(i).id(), time, time));
+                if (i < seconds.length) {
+                    time += seconds[t == 0 ? i : seconds.length - 1 - i];
+                }
             }
         }
     }
