@@ -242,6 +242,40 @@ class RealtimeIT extends IntegrationTest {
     }
 
     @Test
+    void givesAJourneyWholeFromTheNetworkFeed() {
+        // A Noctilien numbered 123456 measured leaving Châtelet a minute ago, a minute late, next at Nation
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        String recorded = "\"RecordedCalls\":{\"RecordedCall\":[{\"StopPointRef\":{\"value\":\"STIF:StopPoint:Q:1003:\"},"
+            + "\"AimedDepartureTime\":\"" + now.minusSeconds(120) + "\",\"ActualDepartureTime\":\"" + now.minusSeconds(60) + "\"}]},";
+        EXTERNAL.on("/prim/estimated-timetable", request -> Response.json(SiriJson.estimatedTimetable("ALL".equals(request.param("LineRef"))
+            ? List.of(new SiriJson.Journey("N11-NET-3", MiniGtfs.NOCTILIEN_11, "Nation", "IDFM:3003", "123456",
+                List.of(new SiriJson.Call("IDFM:3003", now.plusSeconds(240), now.plusSeconds(300)))))
+            : List.of()).replace("\"EstimatedCalls\"", recorded + "\"EstimatedCalls\"")));
+        networkVehicleFeed.read();
+
+        JsonNode run = user.get("/api/v2/lines/" + MiniGtfs.NOCTILIEN_11 + "/run?stop=" + MiniGtfs.NATION + "&trainNumber=123456").json();
+
+        assertThat(run.path("id").asString()).isEqualTo("N11-NET-3");
+        assertThat(run.path("past")).singleElement().satisfies(call -> {
+            assertThat(call.path("stopId").asString()).isEqualTo(MiniGtfs.CHATELET);
+            assertThat(Instant.parse(call.path("departure").asString())).isEqualTo(now.minusSeconds(60));
+            assertThat(call.path("measured").asBoolean()).isTrue();
+            assertThat(call.path("delaySeconds").asInt()).isEqualTo(60);
+        });
+        assertThat(run.path("next")).singleElement().satisfies(call -> assertThat(call.path("stopId").asString()).isEqualTo(MiniGtfs.NATION));
+        assertThat(run.path("vehicle").path("fromStopId").asString()).isEqualTo(MiniGtfs.CHATELET);
+        // By its scheduled time at the stop, or its vehicle's id
+        assertThat(user.get("/api/v2/lines/" + MiniGtfs.NOCTILIEN_11 + "/run?stop=" + MiniGtfs.NATION + "&aimed=" + now.plusSeconds(240))
+            .json().path("id").asString()).isEqualTo("N11-NET-3");
+        assertThat(user.get("/api/v2/lines/" + MiniGtfs.NOCTILIEN_11 + "/run?vehicle=N11-NET-3").json().path("id").asString())
+            .isEqualTo("N11-NET-3");
+        assertThat(user.get("/api/v2/lines/" + MiniGtfs.NOCTILIEN_11 + "/run?vehicle=other").status()).isEqualTo(404);
+        assertThat(user.get("/api/v2/lines/" + MiniGtfs.NOCTILIEN_11 + "/run?stop=" + MiniGtfs.NATION).status()).isEqualTo(400);
+        // Never the line's own estimated-timetable
+        assertThat(EXTERNAL.requests("/prim/estimated-timetable")).extracting(request -> request.param("LineRef")).containsOnly("ALL");
+    }
+
+    @Test
     void followsVehiclesStopByStopWhenJourneysMixThem() {
         // RATP lines only give the next passages per stop, under made-up journeys mixing vehicles: one train is at
         // Châtelet (its first stop) leaving in 2 min, then Gare de Lyon +4, Nation +6; another left Châtelet and

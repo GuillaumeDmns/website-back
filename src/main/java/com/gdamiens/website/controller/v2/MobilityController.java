@@ -19,6 +19,7 @@ import com.gdamiens.website.controller.object.v2.StopDepartures;
 import com.gdamiens.website.controller.object.v2.StopServiceHours;
 import com.gdamiens.website.controller.object.v2.Timetable;
 import com.gdamiens.website.controller.object.v2.Vehicle;
+import com.gdamiens.website.controller.object.v2.VehicleRun;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.security.UsageBudgets;
@@ -274,6 +275,22 @@ public class MobilityController {
     public List<Vehicle> getLineVehicles(@Parameter(example = "C01371") @PathVariable String lineId) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
         return vehicleService.getVehicles(lineId);
+    }
+
+    @GetMapping("/lines/{lineId}/run")
+    @Operation(summary = "A vehicle journey of a line, whole: the stops it already served with their measured times, its next ones, and where it is (real time: "
+        + "the line's vehicles' data, never a request of its own). Found by vehicle id, else by train number, else by scheduled time at a stop (a departure of its board)",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public VehicleRun getLineRun(@Parameter(example = "C01740") @PathVariable String lineId,
+                                 @Parameter(description = "Id of a vehicle of GET /lines/{id}/vehicles") @RequestParam(required = false) String vehicle,
+                                 @Parameter(description = "Stop area of the departure", example = "IDFM:72124") @RequestParam(required = false) String stop,
+                                 @Parameter(description = "Train number of the departure") @RequestParam(required = false) String trainNumber,
+                                 @Parameter(description = "Scheduled time of the departure at the stop") @RequestParam(required = false) Instant aimed) {
+        networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
+        if (vehicle == null && trainNumber == null && (stop == null || aimed == null)) {
+            throw new CustomException("vehicle, trainNumber, or stop and aimed are needed", HttpStatus.BAD_REQUEST);
+        }
+        return vehicleService.getRun(lineId, vehicle, stop, trainNumber, aimed).orElseThrow(() -> notFound("Vehicle journey"));
     }
 
     @GetMapping("/lines/{lineId}/departed")

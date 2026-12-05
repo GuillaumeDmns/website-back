@@ -1,0 +1,39 @@
+info:
+  name: "Line run"
+  type: http
+  seq: 31
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/v2/lines/{{lineId}}/run?stop={{stopAreaId}}&trainNumber=&aimed=&vehicle="
+  params:
+    - name: "stop"
+      value: "{{stopAreaId}}"
+      type: query
+      description: "Zone d'arrêt du départ (avec trainNumber ou aimed)"
+    - name: "trainNumber"
+      value: ""
+      type: query
+      description: "Numéro de train du départ (SNCF)"
+    - name: "aimed"
+      value: ""
+      type: query
+      description: "Heure prévue du départ à la zone d'arrêt (ISO-8601), sans numéro de train"
+    - name: "vehicle"
+      value: ""
+      type: query
+      description: "Id d'un véhicule de /lines/{id}/vehicles, à la place des trois autres"
+
+  auth: inherit
+
+docs:
+  content: |-
+    Une course de la ligne en entier : `past` (arrêts déjà desservis, le premier d'abord : `arrival`/`departure` mesurées quand `measured`, sinon attendues, `aimedArrival`/`aimedDeparture`, `delaySeconds`, `platform` ; tirés des `RecordedCalls`, remplis par la SNCF, vides si la RATP ne les donne pas), `next` (prochains arrêts, comme les `calls` d'un véhicule), `vehicle` (sa place sur la ligne, comme dans `/vehicles`, null s'il n'est pas placé), `name`, `trainNumber`, `destination`, `trainLength`. Trouvée par `vehicle`, sinon par `trainNumber` (un numéro absent ne donne rien d'autre), sinon par l'heure prévue `aimed` à `stop` (à 90 s près). Lue dans ce qui place les véhicules de la ligne (snapshot réseau, sinon l'estimated-timetable de la ligne, cadencé et en cache comme pour ses véhicules) : jamais d'appel PRIM de plus. 404 si la ligne ou la course est introuvable, 400 sans critère.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
