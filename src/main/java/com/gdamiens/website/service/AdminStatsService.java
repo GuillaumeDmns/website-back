@@ -23,6 +23,8 @@ import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.usage.TelemetryRecorder;
 import com.gdamiens.website.usage.UsageRecorder;
 import com.gdamiens.website.utils.ParisTime;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.SpringBootVersion;
 import org.springframework.boot.info.BuildProperties;
@@ -47,6 +49,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -58,6 +61,8 @@ import java.util.concurrent.TimeUnit;
  */
 @Service
 public class AdminStatsService {
+
+    private static final Logger log = LoggerFactory.getLogger(AdminStatsService.class);
 
     /** Days of history at most */
     public static final int MAX_DAYS = 366;
@@ -71,6 +76,9 @@ public class AdminStatsService {
     private static final Duration SITES_MAX_AGE = Duration.ofMinutes(1);
 
     private static final Duration SITE_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Wait before a site that didn't answer is asked again, within the same check */
+    private static final Duration SITE_RETRY_PAUSE = Duration.ofSeconds(3);
 
     private final AdminStatsRepository repository;
 
@@ -325,7 +333,7 @@ public class AdminStatsService {
             }
             List<String> urls = applicationProperties.getMonitoredSites();
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                List<Future<SiteCheck>> checks = urls.stream().map(url -> executor.submit(() -> check(url))).toList();
+                List<Future<SiteCheck>> checks = urls.stream().map(url -> executor.submit(() -> checkTwice(url, this::check, AdminStatsService::pauseBeforeRetry))).toList();
                 List<SiteCheck> results = new ArrayList<>();
                 for (int i = 0; i < checks.size(); i++) {
                     try {
@@ -369,6 +377,33 @@ public class AdminStatsService {
 
     public AvailabilityHistory availability(int days) {
         return new AvailabilityHistory(availability.since(clock.instant().minus(Duration.ofDays(Math.clamp(days, 1, 90)))));
+    }
+
+    /**
+     * [url] checked, and once more after a pause when it didn't answer at all (no status: timeout, connection refused or
+     * reset, TLS): a blip of a few seconds is no site down. An answer, even a 5xx, is kept as it is. Each try without an
+     * answer is logged with its error, the only trace of why.
+     */
+    static SiteCheck checkTwice(String url, Function<String, SiteCheck> check, Runnable pause) {
+        SiteCheck first = check.apply(url);
+        if (first.status() != null) {
+            return first;
+        }
+        log.info("Site {} didn't answer ({}), asked again", url, first.error());
+        pause.run();
+        SiteCheck second = check.apply(url);
+        if (second.status() == null) {
+            log.warn("Site {} didn't answer twice: {}", url, second.error());
+        }
+        return second;
+    }
+
+    private static void pauseBeforeRetry() {
+        try {
+            Thread.sleep(SITE_RETRY_PAUSE);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private SiteCheck check(String url) {
