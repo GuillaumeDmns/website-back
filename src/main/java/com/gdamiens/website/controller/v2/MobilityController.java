@@ -6,6 +6,7 @@ import com.gdamiens.website.controller.object.v2.BikeStation;
 import com.gdamiens.website.controller.object.v2.Disruption;
 import com.gdamiens.website.controller.object.v2.JourneyPlan;
 import com.gdamiens.website.controller.object.v2.LineDetail;
+import com.gdamiens.website.controller.object.v2.LinePaths;
 import com.gdamiens.website.controller.object.v2.LineServiceHours;
 import com.gdamiens.website.controller.object.v2.LineTraffic;
 import com.gdamiens.website.controller.object.v2.Ride;
@@ -69,6 +70,8 @@ public class MobilityController {
     private static final int MAX_IN_BOX = 1500;
     /** The widest box asked for, in degrees (about 35 km across in Paris): the map shows stops only from a part of the town */
     private static final double MAX_BOX_DEGREES = 0.5;
+    /** The widest box of bus paths, in degrees (about 7 km across in Paris): the map draws them close up only */
+    private static final double MAX_BUS_BOX_DEGREES = 0.1;
 
     private final NetworkService networkService;
 
@@ -168,6 +171,25 @@ public class MobilityController {
             throw new CustomException("Invalid box", HttpStatus.BAD_REQUEST);
         }
         return networkService.getStopAreasInBox(minLat, minLon, maxLat, maxLon, Math.clamp(limit, 1, MAX_IN_BOX));
+    }
+
+    @GetMapping("/line-paths")
+    @Operation(summary = "Paths of every metro, RER, train, tram and cable car line, for a map of the whole network",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public List<LinePaths> getGuidedLinePaths() {
+        return networkService.getGuidedLinePaths();
+    }
+
+    @GetMapping("/line-paths/bus")
+    @Operation(summary = "Paths of the bus lines crossing a box, cut to it", security = @SecurityRequirement(name = "Auth. Token"))
+    public List<LinePaths> getBusPathsInBox(@RequestParam double minLat, @RequestParam double minLon,
+                                            @RequestParam double maxLat, @RequestParam double maxLon) {
+        checkPosition(minLat, minLon);
+        checkPosition(maxLat, maxLon);
+        if (!(minLat <= maxLat && minLon <= maxLon && maxLat - minLat <= MAX_BUS_BOX_DEGREES && maxLon - minLon <= MAX_BUS_BOX_DEGREES)) {
+            throw new CustomException("Invalid box", HttpStatus.BAD_REQUEST);
+        }
+        return networkService.getBusPathsInBox(minLat, minLon, maxLat, maxLon);
     }
 
     @GetMapping("/nearby/departures")

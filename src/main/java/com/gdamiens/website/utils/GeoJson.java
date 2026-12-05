@@ -29,4 +29,30 @@ public final class GeoJson {
         }
         return coordinates;
     }
+
+    /**
+     * @return the lines of a LineString or a MultiLineString, each as {@code [lon, lat]} points; empty for anything else
+     */
+    public static List<List<double[]>> lineStrings(String geoJson) {
+        List<List<double[]>> lines = new ArrayList<>();
+        if (geoJson == null) {
+            return lines;
+        }
+        JsonNode root = JSON_MAPPER.readTree(geoJson);
+        JsonNode node = root.get("coordinates");
+        switch (root.path("type").asString()) {
+            case "LineString" -> lines.add(points(node));
+            case "MultiLineString" -> node.forEach(line -> lines.add(points(line)));
+            default -> {
+            }
+        }
+        lines.removeIf(line -> line.size() < 2);
+        return lines;
+    }
+
+    private static List<double[]> points(JsonNode line) {
+        List<double[]> points = new ArrayList<>();
+        line.forEach(point -> points.add(new double[]{point.get(0).asDouble(), point.get(1).asDouble()}));
+        return points;
+    }
 }

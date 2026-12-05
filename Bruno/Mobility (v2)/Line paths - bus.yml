@@ -1,0 +1,34 @@
+info:
+  name: "Line paths - bus"
+  type: http
+  seq: 33
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/v2/line-paths/bus?minLat=48.84&minLon=2.34&maxLat=48.88&maxLon=2.38"
+  params:
+    - name: "minLat"
+      value: "48.84"
+      type: query
+    - name: "minLon"
+      value: "2.34"
+      type: query
+    - name: "maxLat"
+      value: "48.88"
+      type: query
+    - name: "maxLon"
+      value: "2.38"
+      type: query
+  auth: inherit
+
+docs:
+  content: |-
+    Tracés des lignes de bus qui traversent un rectangle, coupés à ses bords (la carte d'accueil de près). Rectangle de 0,1° de côté au plus. Pas les bus de remplacement.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
