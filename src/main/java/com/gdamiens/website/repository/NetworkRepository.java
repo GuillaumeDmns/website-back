@@ -111,6 +111,15 @@ public class NetworkRepository {
                 ),
         """;
 
+    /**
+     * A trip's stop times, for {@code CROSS JOIN LATERAL (%s) st} after the trips of a route and day: read by the stop
+     * times' key, trip by trip. A plain join lets PostgreSQL scan all of them (12 million rows, more than the memory of
+     * the server: a second or more), since it thinks a few hundred trips have a quarter of a million stop times;
+     * {@code OFFSET 0} keeps it from turning the subquery back into that join. The estimate stays far above the real
+     * cost, which would make it compile the query first (JIT, about 300 ms): the queries using it turn JIT off.
+     */
+    private static final String TRIP_STOP_TIMES = "SELECT * FROM gtfs.stop_times s WHERE s.trip_id = t.trip_id OFFSET 0";
+
     private final NamedParameterJdbcTemplate jdbc;
 
     public NetworkRepository(NamedParameterJdbcTemplate jdbc) {
@@ -583,8 +592,10 @@ public class NetworkRepository {
      * Every call of the route's trips running on the service day {@code date} (times may go past 24:00), at their
      * stop areas, trip by trip in the order of each trip
      */
+    @Transactional(readOnly = true)
     public List<TripCallRow> findTripCalls(String routeId, LocalDate date) {
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("routeId", routeId).addValue("date", date);
+        jdbc.getJdbcTemplate().execute("SET LOCAL jit = off");
 
         return jdbc.query(ACTIVE_ON_DATE + """
                 trips AS MATERIALIZED (
@@ -593,9 +604,9 @@ public class NetworkRepository {
                 SELECT st.trip_id, coalesce(q.parent_station, q.stop_id), extract(epoch FROM st.departure_time)::int,
                        coalesce(st.pickup_type, 0) <> 1
                 FROM trips t
-                JOIN gtfs.stop_times st ON st.trip_id = t.trip_id
+                CROSS JOIN LATERAL (%s) st
                 JOIN gtfs.stops q ON q.stop_id = st.stop_id
-                ORDER BY st.trip_id, st.stop_sequence""",
+                ORDER BY st.trip_id, st.stop_sequence""".formatted(TRIP_STOP_TIMES),
             params,
             (rs, i) -> new TripCallRow(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getBoolean(4)));
     }
@@ -604,8 +615,10 @@ public class NetworkRepository {
      * Calls of the route's trips running on the service day {@code date} where they stop (times may go past 24:00), at
      * their stop areas, trip by trip in the order of each trip
      */
+    @Transactional(readOnly = true)
     public List<ScheduledCallRow> findScheduledCalls(String routeId, LocalDate date) {
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("routeId", routeId).addValue("date", date);
+        jdbc.getJdbcTemplate().execute("SET LOCAL jit = off");
 
         return jdbc.query(ACTIVE_ON_DATE + """
                 trips AS MATERIALIZED (
@@ -615,10 +628,10 @@ public class NetworkRepository {
                        extract(epoch FROM coalesce(st.arrival_time, st.departure_time))::int,
                        extract(epoch FROM coalesce(st.departure_time, st.arrival_time))::int
                 FROM trips t
-                JOIN gtfs.stop_times st ON st.trip_id = t.trip_id
+                CROSS JOIN LATERAL (%s) st
                 JOIN gtfs.stops q ON q.stop_id = st.stop_id
                 WHERE coalesce(st.pickup_type, 0) <> 1 OR coalesce(st.drop_off_type, 0) <> 1
-                ORDER BY st.trip_id, st.stop_sequence""",
+                ORDER BY st.trip_id, st.stop_sequence""".formatted(TRIP_STOP_TIMES),
             params,
             (rs, i) -> new ScheduledCallRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4), rs.getInt(5)));
     }
