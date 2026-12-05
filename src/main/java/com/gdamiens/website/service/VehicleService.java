@@ -107,6 +107,15 @@ public class VehicleService {
     /** Share of journeys whose calls don't follow a branch above which journeys are taken as passages per stop */
     private static final double MIXED_JOURNEYS = 0.2;
 
+    /**
+     * Producer of the RATP buses' journeys (Noctiliens included), made up from the next passages per stop: each one
+     * mixes several vehicles (the N52's {@code MeC_Bus_PC:VehicleJourney::20261204.6.R.C01393:LOC} at Europe at
+     * 02:23, at Place des Arts in Argenteuil at 02:25 and at Fauvettes at 02:27 on 5 December 2026), often with few
+     * calls each, too few to tell out of order: 40 of the 257 lines it gave on 5 December 2026 were taken as vehicle
+     * journeys, a fifth of their vehicles jumping more than 10 minutes from a stop to the next
+     */
+    private static final String PASSAGES_PRODUCER = "MeC_Bus_PC:";
+
     /** A scheduled call and a real-time one at the same stop are the same trip when their scheduled times are this close */
     private static final Duration SCHEDULE_TOLERANCE = Duration.ofSeconds(90);
 
@@ -417,7 +426,8 @@ public class VehicleService {
             Position position = locate(detail.get(), stopIds(run), run);
             return position == null || position.matched() < run.calls().size() - 1;
         }).count();
-        boolean perStop = !multiCall.isEmpty() && mixed > multiCall.size() * MIXED_JOURNEYS;
+        boolean perStop = (!multiCall.isEmpty() && mixed > multiCall.size() * MIXED_JOURNEYS)
+            || runs.stream().anyMatch(run -> run.id() != null && run.id().startsWith(PASSAGES_PRODUCER));
 
         Set<String> closed = trafficService.getClosedStops(lineId);
         List<Vehicle> vehicles = perStop
@@ -1086,7 +1096,7 @@ public class VehicleService {
                     segments.add(scheduled != null ? scheduled : segment(passages.get(i - 1), passages.get(i)));
                 }
 
-                for (Trace trace : trace(passages, segments)) {
+                for (Trace trace : merged(trace(passages, segments), segments)) {
                     int i = trace.first();
                     Passage passage = trace.passages().getFirst();
                     List<VehicleCall> calls = new ArrayList<>();
@@ -1153,6 +1163,68 @@ public class VehicleService {
     }
 
     /**
+     * The traces with the vehicles shown twice joined: when the feed's ride between two stops is far from the
+     * schedule's, a vehicle's passage there is paired with none and starts a vehicle of its own, while the vehicle goes
+     * on without that stop (the N52 at Mairie de Levallois at 02:15:20 and Vaillant-Couturier at 02:15:48 on
+     * 5 December 2026, 28 s for the 60 s of the schedule: once without Vaillant-Couturier, once with it alone) or
+     * stops there (the 26 at Atlas at 12:06:24, then Buttes Chaumont at 12:08:44 and Pyrénées - Belleville at
+     * 12:11:13: 140 s for the minute of the schedule, then 149 s for its 3 minutes). A trace starting after the first
+     * stop is joined to the vehicle whose skipped stops it lies within, between its passages there, else to a vehicle
+     * seen last at one of the two stops before, gone when it starts and no longer from there to its next passage than
+     * a pairing allows (one and a half of the usual ride plus {@link #LATE}: never the train behind)
+     */
+    private static List<Trace> merged(List<Trace> traces, List<Duration> segments) {
+        List<Trace> result = new ArrayList<>(traces);
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (Trace born : List.copyOf(result)) {
+                if (born.first() == 0 || !result.contains(born)) {
+                    continue;
+                }
+                Trace into = result.stream().filter(trace -> trace != born && around(trace, born) >= 0).findFirst()
+                    .orElseGet(() -> result.stream().filter(trace -> trace != born && continues(trace, born, segments)).findFirst().orElse(null));
+                if (into != null) {
+                    int k = around(into, born);
+                    into.stops().addAll(k < 0 ? into.stops().size() : k + 1, born.stops());
+                    into.passages().addAll(k < 0 ? into.passages().size() : k + 1, born.passages());
+                    result.remove(born);
+                    changed = true;
+                }
+            }
+        }
+        return result;
+    }
+
+    /** Where [inside] lies within stops [around] skips, between its passages there: the index of the stop before; -1 */
+    private static int around(Trace around, Trace inside) {
+        for (int k = 0; k + 1 < around.stops().size(); k++) {
+            if (around.stops().get(k) < inside.first() && inside.last() < around.stops().get(k + 1)) {
+                boolean between = around.passages().get(k).call().leaves().isBefore(inside.passages().getFirst().call().expected())
+                    && inside.time().isBefore(around.passages().get(k + 1).call().expected());
+                return between ? k : -1;
+            }
+        }
+        return -1;
+    }
+
+    /** [born] goes on from where [before] was seen last (one of the two stops before), as a pairing would allow */
+    private static boolean continues(Trace before, Trace born, List<Duration> segments) {
+        if (before.last() >= born.first() || before.last() < born.first() - 2
+            || !before.time().isBefore(born.passages().getFirst().call().expected())) {
+            return false;
+        }
+        // To the next passage after its first one, when it has one: its first one alone is where the ride went wrong
+        int to = born.stops().size() > 1 ? 1 : 0;
+        Duration usual = Duration.ZERO;
+        for (int k = before.last() + 1; k <= born.stops().get(to); k++) {
+            usual = usual.plus(segments.get(k));
+        }
+        Duration ride = Duration.between(before.time(), born.passages().get(to).call().expected());
+        return ride.compareTo(usual.multipliedBy(3).dividedBy(2).plus(LATE)) <= 0;
+    }
+
+    /**
      * Vehicles followed stop by stop. The vehicles seen at one of the two previous stops (a stop sometimes misses a
      * vehicle for a while) are expected here after their usual ride; the passages of the stop are paired with them
      * in order (vehicles don't overtake), each one at most once and within its window (see {@link #pair}). A passage
@@ -1201,8 +1273,10 @@ public class VehicleService {
 
     /**
      * Pairs the passages at a stop with the vehicles coming to it: a vehicle that left at [left] gets there after
-     * [rides], between half and one and a half of it (plus {@link #LATE}): never before it left, never as late as the
-     * one behind (they come minutes apart, rides between stops take one or two). Pairs keep the order of both lists
+     * [rides], at any time after it left and until one and a half of it (plus {@link #LATE}): never before it left,
+     * never as late as the one behind (they come minutes apart, rides between stops take one or two). The feed's
+     * ride can be far shorter than the schedule's (minutes rounded, a quiet night: 28 s for its 60 s), and a vehicle
+     * arriving early is told from the one ahead by the pairing itself. Pairs keep the order of both lists
      * (vehicles don't overtake) and are the closest to the usual rides, a passage or a vehicle left alone costing as
      * much as a pair at the edge of its window.
      *
@@ -1247,13 +1321,15 @@ public class VehicleService {
     }
 
     /**
-     * How far [at] is from the usual arrival, from 0 to 1 at the edge of the window; infinite outside it
+     * How far [at] is from the usual arrival, from 0 to 1 at the edge of the window (right after it left, or one and a
+     * half of the ride plus {@link #LATE}); infinite outside it
      */
     private static double pairCost(Instant left, Duration ride, Instant at) {
-        long early = ride.toMillis() / 2;
+        // Up to the whole ride early, but never as soon as it left
+        long early = ride.toMillis();
         long late = ride.toMillis() / 2 + LATE.toMillis();
         long offset = Duration.between(left.plus(ride), at).toMillis();
-        if (offset < -early || offset > late) {
+        if (!at.isAfter(left) || offset > late) {
             return Double.POSITIVE_INFINITY;
         }
         return offset < 0 ? (double) -offset / Math.max(early, 1) : (double) offset / late;
