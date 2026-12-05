@@ -70,6 +70,7 @@ Run in CI on every pull request and push to master (`.github/workflows/build.yml
 ## Gotchas
 - Stop ids : StopArea vs StopPoint vs monomodalStopPlace
 - GTFS is theoretical while SIRI is realtime
+- `gtfs.stop_times` (12 million rows) joined to a few hundred trips: PostgreSQL overestimates the rows per trip and scans the whole table (a second or more) then compiles the query (JIT, ~300 ms). Read it trip by trip by its key (`NetworkRepository.TRIP_STOP_TIMES` in a `CROSS JOIN LATERAL`, or an `ARRAY(...)` subquery per trip) and turn JIT off in the method (`@Transactional(readOnly = true)` + `SET LOCAL jit = off`).
 
 ## Other
 
