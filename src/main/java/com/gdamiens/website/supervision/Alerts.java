@@ -36,6 +36,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -398,6 +399,17 @@ public class Alerts {
         return send("Administration", text, priority, tags);
     }
 
+    /**
+     * [text] as an HTTP header value: as it is when ASCII, else RFC 2047 encoded ({@code =?UTF-8?B?…?=}), which ntfy
+     * decodes. Java sends a header's characters as single bytes: "Résumé" arrived as "R�sum�".
+     */
+    static String headerText(String text) {
+        if (text.chars().allMatch(c -> c >= 0x20 && c < 0x7F)) {
+            return text;
+        }
+        return "=?UTF-8?B?" + Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8)) + "?=";
+    }
+
     private boolean send(String title, String text, String priority, String tags) {
         String url = settings.getNtfyUrl();
         if (url == null || url.isBlank()) {
@@ -406,7 +418,7 @@ public class Alerts {
         try {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(10))
-                .header("Title", title)
+                .header("Title", headerText(title))
                 .header("Priority", priority)
                 .header("Tags", tags)
                 .header("Click", settings.getAdminUrl())
@@ -495,7 +507,8 @@ public class Alerts {
         for (AdminStatsService.SiteCheck site : adminStatsService.sites().sites()) {
             String name = site.url().replaceFirst("^https?://", "").replaceFirst("/$", "");
             if (site.status() == null) {
-                found.add(new Found("site-down:" + site.url(), "site", "bad", name + " ne répond pas"));
+                found.add(new Found("site-down:" + site.url(), "site", "bad", name + " ne répond pas"
+                    + (site.error() == null ? "" : " (" + site.error() + ")")));
             } else if (site.status() >= 400) {
                 found.add(new Found("site-status:" + site.url(), "site", site.status() >= 500 ? "bad" : "warn",
                     name + " répond " + site.status()));

@@ -63,6 +63,7 @@ class AlertsIT extends IntegrationTest {
                 assertThat(request.method()).isEqualTo("POST");
                 assertThat(request.header("Priority")).isEqualTo("high");
                 assertThat(request.header("Click")).isEqualTo("https://admin.guillaumedamiens.com/");
+                assertThat(request.header("Title")).isEqualTo("Administration");
             });
     }
 
