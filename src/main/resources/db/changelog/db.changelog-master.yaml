@@ -56,6 +56,3 @@ databaseChangeLog:
   - include:
       file: changes/019-gtfs-line-paths.sql
       relativeToChangelogFile: true
-  - include:
-      file: changes/020-gtfs-trip-patterns.sql
-      relativeToChangelogFile: true

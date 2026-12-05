@@ -3,6 +3,7 @@ package com.gdamiens.website.repository;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Array;
 import java.sql.ResultSet;
@@ -271,14 +272,38 @@ public class NetworkRepository {
 
     /**
      * Distinct stop sequences followed by the route's trips (stop areas and the names of their quays), with how many
-     * trips follow each one: built at each GTFS import ({@code gtfs.trip_patterns}, {@code gtfs/post_load.sql}).
+     * trips follow each one.
+     * <p>
+     * Each trip's quays are read by the stop times' key (a few thousand lookups), never by a join with every stop time:
+     * PostgreSQL would scan all of them (12 million rows, more than the memory of the server), a second or more for
+     * each line. The trips are grouped by their quays first, then each sequence is named once (stop areas and quay
+     * names), and the trips grouped again by those (two quays of a station under the same name are the same stop).
+     * The query is estimated far above its real cost, which would make PostgreSQL compile it first (JIT, about
+     * 300 ms): not for it.
      */
+    @Transactional(readOnly = true)
     public List<TripPatternRow> findTripPatterns(String routeId) {
+        jdbc.getJdbcTemplate().execute("SET LOCAL jit = off");
         return jdbc.query("""
-                SELECT direction_id, stops, names, trip_count, shape_id, headsign
-                FROM gtfs.trip_patterns
-                WHERE route_id = :routeId
-                ORDER BY direction_id, trip_count DESC, stops""",
+                WITH seq AS MATERIALIZED (
+                  SELECT coalesce(t.direction_id, 0) AS direction_id, t.shape_id, t.trip_headsign,
+                         ARRAY(SELECT st.stop_id FROM gtfs.stop_times st WHERE st.trip_id = t.trip_id ORDER BY st.stop_sequence) AS quays
+                  FROM gtfs.trips t
+                  WHERE t.route_id = :routeId
+                ),
+                named AS MATERIALIZED (
+                  SELECT d.quays,
+                         ARRAY(SELECT q.parent_station FROM unnest(d.quays) WITH ORDINALITY u(id, n)
+                               JOIN gtfs.stops q ON q.stop_id = u.id ORDER BY u.n) AS stops,
+                         ARRAY(SELECT q.stop_name FROM unnest(d.quays) WITH ORDINALITY u(id, n)
+                               JOIN gtfs.stops q ON q.stop_id = u.id ORDER BY u.n) AS names
+                  FROM (SELECT DISTINCT quays FROM seq) d
+                )
+                SELECT s.direction_id, n.stops, n.names, count(*)::int,
+                       mode() WITHIN GROUP (ORDER BY s.shape_id), mode() WITHIN GROUP (ORDER BY s.trip_headsign)
+                FROM seq s
+                JOIN named n ON n.quays = s.quays
+                GROUP BY s.direction_id, n.stops, n.names""",
             Map.of("routeId", routeId),
             (rs, i) -> {
                 List<String> stopAreaIds = toList(rs.getArray(2));

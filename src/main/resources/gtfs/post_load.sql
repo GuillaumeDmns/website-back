@@ -24,20 +24,3 @@ CROSS JOIN LATERAL public.distinct_paths(ARRAY(
     FROM gtfs_new.shapes s
     WHERE s.shape_id IN (SELECT t.shape_id FROM gtfs_new.trips t WHERE t.route_id = r.route_id)
     ORDER BY ST_Length(s.geom) DESC, s.shape_id), 0.0003, 0.001) AS p(geom);
-
--- Les suites d'arrêts distinctes des voyages de chaque ligne : la page d'une ligne les lit au lieu de parcourir tous
--- les horaires (12 millions de lignes, une seconde ou plus par ligne)
-INSERT INTO gtfs_new.trip_patterns (route_id, direction_id, stops, names, trip_count, shape_id, headsign)
-WITH seq AS (
-    SELECT t.route_id, t.trip_id, t.direction_id, t.shape_id, t.trip_headsign,
-           array_agg(q.parent_station ORDER BY st.stop_sequence) AS stops,
-           array_agg(q.stop_name ORDER BY st.stop_sequence) AS names
-    FROM gtfs_new.trips t
-    JOIN gtfs_new.stop_times st ON st.trip_id = t.trip_id
-    JOIN gtfs_new.stops q ON q.stop_id = st.stop_id
-    GROUP BY t.route_id, t.trip_id, t.direction_id, t.shape_id, t.trip_headsign
-)
-SELECT route_id, coalesce(direction_id, 0), stops, names, count(*)::int,
-       mode() WITHIN GROUP (ORDER BY shape_id), mode() WITHIN GROUP (ORDER BY trip_headsign)
-FROM seq
-GROUP BY route_id, coalesce(direction_id, 0), stops, names;
