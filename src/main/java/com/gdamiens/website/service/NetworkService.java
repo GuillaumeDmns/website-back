@@ -129,11 +129,12 @@ public class NetworkService {
     }
 
     /**
-     * The paths of every metro, RER, train, tram and cable car line, the whole network: the apps' map draws them under
-     * its stops
+     * The paths of every metro, RER, Transilien, tram and cable car line, the whole network: the apps' map draws them
+     * under its stops. Not the TER: some thirty lines all in the same grey, running over the Transilien's tracks and far
+     * beyond, that the region's maps leave out
      */
     public List<LinePaths> getGuidedLinePaths() {
-        return guidedPathsCache.get("all", k -> toLinePaths(networkRepository.findGuidedLinePaths()));
+        return guidedPathsCache.get("all", k -> toLinePaths(networkRepository.findGuidedLinePaths(), getLines()));
     }
 
     /**
@@ -141,16 +142,18 @@ public class NetworkService {
      * badge where it doesn't run)
      */
     public List<LinePaths> getBusPathsInBox(double minLat, double minLon, double maxLat, double maxLon) {
-        return toLinePaths(networkRepository.findBusPathsInBox(minLat, minLon, maxLat, maxLon));
+        return toLinePaths(networkRepository.findBusPathsInBox(minLat, minLon, maxLat, maxLon), getLines());
     }
 
-    /** One entry per line, its paths together, in the lines' order; lines unknown or replacing another left out */
-    private List<LinePaths> toLinePaths(List<LinePathRow> rows) {
-        Map<String, LineSummary> lines = getLines();
+    /**
+     * One entry per line of {@code lines}, its paths together, in the lines' order; lines unknown, replacing another or
+     * TER left out
+     */
+    static List<LinePaths> toLinePaths(List<LinePathRow> rows, Map<String, LineSummary> lines) {
         Map<String, List<List<double[]>>> paths = new LinkedHashMap<>();
         for (LinePathRow row : rows) {
             LineSummary line = lines.get(IDFMRoute.toLineId(row.routeId()));
-            if (line != null && !line.replacement()) {
+            if (line != null && !line.replacement() && line.mode() != TransportMode.TER) {
                 paths.computeIfAbsent(line.id(), id -> new ArrayList<>()).addAll(GeoJson.lineStrings(row.geoJson()));
             }
         }

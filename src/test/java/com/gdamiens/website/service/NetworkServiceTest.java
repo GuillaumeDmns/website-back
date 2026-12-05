@@ -1,13 +1,16 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.controller.object.v2.LinePaths;
 import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.model.TransportMode;
+import com.gdamiens.website.repository.NetworkRepository.LinePathRow;
 import com.gdamiens.website.repository.NetworkRepository.PatternStop;
 import com.gdamiens.website.repository.NetworkRepository.RouteRow;
 import com.gdamiens.website.repository.NetworkRepository.TripPatternRow;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,6 +38,21 @@ class NetworkServiceTest {
             org.assertj.core.groups.Tuple.tuple("C01683", true, TransportMode.BUS),
             org.assertj.core.groups.Tuple.tuple("C01844", true, TransportMode.BUS),
             org.assertj.core.groups.Tuple.tuple("C00001", false, TransportMode.BUS));
+    }
+
+    @Test
+    void drawsNoTerNorReplacementBusOnTheMap() {
+        String path = "{\"type\":\"LineString\",\"coordinates\":[[2.3,48.8],[2.4,48.9]]}";
+        Map<String, LineSummary> lines = Map.of(
+            "C01742", new LineSummary("C01742", "A", "RER A", TransportMode.RER, "FF1400", "FFFFFF"),
+            "C01740", new LineSummary("C01740", "L", "L", TransportMode.TRANSILIEN, "D282BE", "FFFFFF"),
+            "C00660", new LineSummary("C00660", "TER", "TER Normandie", TransportMode.TER, "AAAAAA", "000000"),
+            "C01847", new LineSummary("C01847", "L", "Remplacement Transilien L", TransportMode.BUS, "D282BE", "FFFFFF", true));
+
+        List<LinePaths> paths = NetworkService.toLinePaths(Stream.of("C00660", "C01740", "C01742", "C01847")
+            .map(id -> new LinePathRow("IDFM:" + id, path)).toList(), lines);
+
+        assertThat(paths).extracting(entry -> entry.line().id()).containsExactly("C01742", "C01740");
     }
 
     @Test
