@@ -271,24 +271,14 @@ public class NetworkRepository {
 
     /**
      * Distinct stop sequences followed by the route's trips (stop areas and the names of their quays), with how many
-     * trips follow each one.
+     * trips follow each one: built at each GTFS import ({@code gtfs.trip_patterns}, {@code gtfs/post_load.sql}).
      */
     public List<TripPatternRow> findTripPatterns(String routeId) {
         return jdbc.query("""
-                WITH seq AS (
-                  SELECT t.trip_id, t.direction_id, t.shape_id, t.trip_headsign,
-                         array_agg(q.parent_station ORDER BY st.stop_sequence) AS stops,
-                         array_agg(q.stop_name ORDER BY st.stop_sequence) AS names
-                  FROM gtfs.trips t
-                  JOIN gtfs.stop_times st ON st.trip_id = t.trip_id
-                  JOIN gtfs.stops q ON q.stop_id = st.stop_id
-                  WHERE t.route_id = :routeId
-                  GROUP BY t.trip_id, t.direction_id, t.shape_id, t.trip_headsign
-                )
-                SELECT coalesce(direction_id, 0), stops, names, count(*)::int,
-                       mode() WITHIN GROUP (ORDER BY shape_id), mode() WITHIN GROUP (ORDER BY trip_headsign)
-                FROM seq
-                GROUP BY coalesce(direction_id, 0), stops, names""",
+                SELECT direction_id, stops, names, trip_count, shape_id, headsign
+                FROM gtfs.trip_patterns
+                WHERE route_id = :routeId
+                ORDER BY direction_id, trip_count DESC, stops""",
             Map.of("routeId", routeId),
             (rs, i) -> {
                 List<String> stopAreaIds = toList(rs.getArray(2));
