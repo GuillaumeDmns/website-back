@@ -1,5 +1,6 @@
 package com.gdamiens.website.utils;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -28,6 +29,11 @@ public final class ParisTime {
      */
     public static Instant ofServiceDay(LocalDate serviceDate, int seconds) {
         return ZonedDateTime.of(serviceDate, LocalTime.NOON, ZONE).minusHours(12).plusSeconds(seconds).toInstant();
+    }
+
+    /** Service day running at [now]: the day before until 3:00, its last trips may still run */
+    public static LocalDate serviceDayAt(Instant now) {
+        return LocalDate.ofInstant(now.minus(Duration.ofHours(3)), ZONE);
     }
 
     /** @return null when absent or not understood */

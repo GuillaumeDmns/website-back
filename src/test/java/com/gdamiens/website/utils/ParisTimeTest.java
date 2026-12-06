@@ -29,6 +29,14 @@ class ParisTimeTest {
     }
 
     @Test
+    void turnsTheServiceDayAtThreeInTheMorning() {
+        // Sunday 6 December 2026: Saturday's service day until 2:59, Sunday's from 3:00 (CET)
+        assertThat(ParisTime.serviceDayAt(Instant.parse("2026-12-06T01:59:00Z"))).isEqualTo(LocalDate.of(2026, 12, 5));
+        assertThat(ParisTime.serviceDayAt(Instant.parse("2026-12-06T02:00:00Z"))).isEqualTo(LocalDate.of(2026, 12, 6));
+        assertThat(ParisTime.serviceDayAt(Instant.parse("2026-12-06T22:52:00Z"))).isEqualTo(LocalDate.of(2026, 12, 6));
+    }
+
+    @Test
     void readsAndWritesNavitiaTimes() {
         Instant instant = Instant.parse("2026-10-03T10:31:16Z");
 
