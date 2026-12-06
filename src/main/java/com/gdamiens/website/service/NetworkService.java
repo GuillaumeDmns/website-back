@@ -70,6 +70,8 @@ public class NetworkService {
 
     private final TtlCache<String, List<LinePaths>> guidedPathsCache = new TtlCache<>(Duration.ofHours(6), 1);
 
+    private final TtlCache<String, List<StopAreaSummary>> stationsCache = new TtlCache<>(Duration.ofHours(6), 1);
+
     /** A new GTFS replaced the previous one: lines, stop areas and branches are read again */
     @EventListener(GtfsImportedEvent.class)
     public void onGtfsImported() {
@@ -77,6 +79,7 @@ public class NetworkService {
         lineDetailCache.invalidateAll();
         stopAreaCache.invalidateAll();
         guidedPathsCache.invalidateAll();
+        stationsCache.invalidateAll();
     }
 
     public NetworkService(NetworkRepository networkRepository) {
@@ -135,6 +138,17 @@ public class NetworkService {
      */
     public List<LinePaths> getGuidedLinePaths() {
         return guidedPathsCache.get("all", k -> toLinePaths(networkRepository.findGuidedLinePaths(), getLines()));
+    }
+
+    /**
+     * Every station of the network: the stop areas of the metro, RER, train, tram and cable car lines, each with those
+     * lines only (not its buses), by id. The apps' map shows them from afar, before the stops of the part it shows
+     * ({@link #getStopAreasInBox}); about 1,100 in Île-de-France, read once like the lines' paths.
+     */
+    public List<StopAreaSummary> getStations() {
+        return stationsCache.get("all", k -> networkRepository.findStations().stream()
+            .map(row -> new StopAreaSummary(row.id(), row.name(), row.lat(), row.lon(), null, toLineSummaries(row.routeIds())))
+            .toList());
     }
 
     /**
