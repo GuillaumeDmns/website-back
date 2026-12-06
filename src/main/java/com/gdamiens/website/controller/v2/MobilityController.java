@@ -190,6 +190,13 @@ public class MobilityController {
         return networkService.getStopAreasInBox(minLat, minLon, maxLat, maxLon, Math.clamp(limit, 1, MAX_IN_BOX));
     }
 
+    @GetMapping("/stations")
+    @Operation(summary = "Every station of the metro, RER, train, tram and cable car lines, with those lines, for a map of the whole network",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public List<StopAreaSummary> getStations() {
+        return networkService.getStations();
+    }
+
     @GetMapping("/line-paths")
     @Operation(summary = "Paths of every metro, RER, train, tram and cable car line, for a map of the whole network",
         security = @SecurityRequirement(name = "Auth. Token"))

@@ -200,6 +200,24 @@ public class NetworkRepository {
     }
 
     /**
+     * @return every stop area served by a metro, RER, train, tram or cable car line (not by buses alone), with those
+     * lines only: the stations the apps' map shows from afar
+     */
+    public List<ServedStopAreaRow> findStations() {
+        return jdbc.query("""
+                SELECT p.stop_id, p.stop_name, p.stop_lat, p.stop_lon, array_agg(DISTINCT rs.route_id)
+                FROM gtfs.stops p
+                JOIN gtfs.stops q ON q.parent_station = p.stop_id
+                JOIN gtfs.route_stops rs ON rs.stop_id = q.stop_id
+                JOIN gtfs.routes r ON r.route_id = rs.route_id
+                WHERE p.location_type = 1 AND r.route_type <> 3
+                GROUP BY p.stop_id, p.stop_name, p.stop_lat, p.stop_lon
+                ORDER BY p.stop_id""",
+            Map.of(),
+            (rs, i) -> new ServedStopAreaRow(rs.getString(1), rs.getString(2), rs.getDouble(3), rs.getDouble(4), toList(rs.getArray(5))));
+    }
+
+    /**
      * @return route ids serving each stop area
      */
     public Map<String, List<String>> findRouteIdsByStopAreas(Collection<String> stopAreaIds) {

@@ -78,6 +78,20 @@ class NetworkIT extends IntegrationTest {
     }
 
     @Test
+    void listsTheStationsOfTheWholeNetwork() {
+        JsonNode stations = user.get("/api/v2/stations").json();
+
+        // The stop areas of the metro and the RER, by id, not those of the buses alone (Les Halles, Gare Saint-Lazare…)
+        assertThat(names(stations))
+            .containsExactly("Châtelet", "Gare de Lyon", "Nation", "Vincennes", "Fontenay-sous-Bois", "Joinville-le-Pont");
+        // With their guided lines only: Châtelet's buses (and the RER A's replacement buses) left out
+        JsonNode chatelet = stations.values().stream().filter(station -> station.path("id").asString().equals(MiniGtfs.CHATELET))
+            .findFirst().orElseThrow();
+        assertThat(chatelet.path("lines").values().stream().map(line -> line.path("name").asString())).containsExactly("1", "A");
+        assertThat(chatelet.has("distance")).isFalse();
+    }
+
+    @Test
     void drawsTheBusLinesOfABoxCutToIt() {
         // Around Châtelet and Gare de Lyon
         JsonNode lines = user.get("/api/v2/line-paths/bus?minLat=48.84&minLon=2.34&maxLat=48.87&maxLon=2.38").json();
