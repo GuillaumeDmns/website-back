@@ -12,7 +12,7 @@ import java.util.List;
  * @param direction   for a line, index of the direction in its detail ({@code GET /lines/{id}}); absent for a stop area
  * @param at          where the departures are counted, for a line: its stop served by the most trips of the direction
  *                    (its first one when they all are), absent for a stop area (its own departures)
- * @param frequencies periods with departures, in the order of the day
+ * @param frequencies periods with departures (a period split by a hole in the service more than once), in the order of the day
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ServiceDirection(String name, Integer direction, StopRef at, Instant first, Instant last, List<Frequency> frequencies) {

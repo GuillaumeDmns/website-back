@@ -17,7 +17,7 @@ http:
 
 docs:
   content: |-
-    Premier et dernier départs théoriques (GTFS) de chaque direction de la ligne (celles de `GET /lines/{id}`) sur une journée de service, (`direction` : indice de la direction dans `GET /lines/{id}`), comptés à l'arrêt `at` desservi par le plus de trains de la direction (le premier de la direction à égalité, souvent le terminus), avec la fréquence par période de la journée (voir « Stop service hours »). Aucun appel PRIM. Mis en cache 6 h. 404 si la ligne est inconnue. Une journée de service va, pour chaque direction, de la fin de sa plus longue interruption finissant entre 3 h et 3 h le lendemain jusqu'au début de la suivante : les trains après minuit qui finissent la soirée en font partie, un bus de nuit y a la nuit qui suit (de 23 h 34 à 5 h 02), jamais celle d'avant.
+    Premier et dernier départs théoriques (GTFS) de chaque direction de la ligne (celles de `GET /lines/{id}`) sur une journée de service, (`direction` : indice de la direction dans `GET /lines/{id}`), comptés à l'arrêt `at` desservi par le plus de trains de la direction (le premier de la direction à égalité, souvent le terminus), avec la fréquence par période de la journée (voir « Stop service hours »). Aucun appel PRIM. Mis en cache 6 h. 404 si la ligne est inconnue. Une journée de service va, pour chaque direction, de la fin de sa plus longue interruption finissant entre 3 h et 3 h le lendemain jusqu'au début de la suivante : les trains après minuit qui finissent la soirée en font partie, un bus de nuit y a la nuit qui suit (de 23 h 34 à 5 h 02), jamais celle d'avant. Une période coupée par un trou (plus de deux fois l'intervalle habituel et 30 min) donne une fréquence par série de départs.
   type: text/markdown
 
 settings:

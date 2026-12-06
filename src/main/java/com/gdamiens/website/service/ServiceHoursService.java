@@ -54,6 +54,9 @@ public class ServiceHoursService {
     /** Shortest break between two service days of a direction */
     private static final Duration MIN_BREAK = Duration.ofHours(2);
 
+    /** Shortest gap that splits the departures of a period, when twice its usual one is shorter */
+    private static final Duration MIN_HOLE = Duration.ofMinutes(30);
+
     private final NetworkService networkService;
 
     private final TimetableService timetableService;
@@ -319,28 +322,52 @@ public class ServiceHoursService {
         }
 
         List<Frequency> frequencies = new ArrayList<>();
-        DayPeriod firstPeriod = indexes.firstKey();
-        DayPeriod lastPeriod = indexes.lastKey();
         indexes.forEach((period, inPeriod) -> {
             // Gaps from each departure of the period to the next one (two departures the same minute, e.g. towards
             // two branches, are one for the traveller)
-            List<Long> gaps = new ArrayList<>();
+            List<Long> periodGaps = new ArrayList<>();
             for (int i : inPeriod) {
-                if (i + 1 < sorted.size()) {
-                    long gap = Duration.between(sorted.get(i), sorted.get(i + 1)).toSeconds();
-                    if (gap >= 60) {
-                        gaps.add(gap);
-                    }
-                }
+                gapAfter(sorted, i).ifPresent(periodGaps::add);
             }
-            gaps.sort(null);
-            Integer min = gaps.isEmpty() ? null : minutes(gaps.get((int) Math.floor(OUTLIERS * (gaps.size() - 1))));
-            Integer max = gaps.isEmpty() ? null : minutes(gaps.get((int) Math.ceil((1 - OUTLIERS) * (gaps.size() - 1))));
-            Instant start = period == firstPeriod ? sorted.getFirst() : ParisTime.ofServiceDay(date, period.startSeconds());
-            Instant end = period == lastPeriod ? sorted.getLast() : ParisTime.ofServiceDay(date, period.endSeconds());
-            frequencies.add(new Frequency(period, start, end, inPeriod.size(), min, max));
+            periodGaps.sort(null);
+            long hole = periodGaps.isEmpty() ? MIN_HOLE.toSeconds()
+                : Math.max(MIN_HOLE.toSeconds(), 2 * periodGaps.get(periodGaps.size() / 2));
+            // The period's runs of departures, split where the next one is far later than usual: no frequency is
+            // told over such a hole (the last bus at 21:00, the night's first one at 23:34)
+            List<List<Integer>> runs = new ArrayList<>();
+            for (int i : inPeriod) {
+                if (runs.isEmpty() || Duration.between(sorted.get(i - 1), sorted.get(i)).toSeconds() > hole) {
+                    runs.add(new ArrayList<>());
+                }
+                runs.getLast().add(i);
+            }
+            for (int r = 0; r < runs.size(); r++) {
+                List<Integer> run = runs.get(r);
+                int first = run.getFirst();
+                int last = run.getLast();
+                List<Long> gaps = run.stream()
+                    .flatMap(i -> gapAfter(sorted, i).filter(gap -> gap <= hole).stream())
+                    .sorted()
+                    .toList();
+                Integer min = gaps.isEmpty() ? null : minutes(gaps.get((int) Math.floor(OUTLIERS * (gaps.size() - 1))));
+                Integer max = gaps.isEmpty() ? null : minutes(gaps.get((int) Math.ceil((1 - OUTLIERS) * (gaps.size() - 1))));
+                // From the period's start when the service runs then, else from the run's first departure; to the
+                // period's end likewise
+                boolean runningBefore = r == 0 && first > 0 && Duration.between(sorted.get(first - 1), sorted.get(first)).toSeconds() <= hole;
+                boolean runningAfter = r == runs.size() - 1 && last + 1 < sorted.size()
+                    && Duration.between(sorted.get(last), sorted.get(last + 1)).toSeconds() <= hole;
+                Instant start = runningBefore ? ParisTime.ofServiceDay(date, period.startSeconds()) : sorted.get(first);
+                Instant end = runningAfter ? ParisTime.ofServiceDay(date, period.endSeconds()) : sorted.get(last);
+                frequencies.add(new Frequency(period, start, end, run.size(), min, max));
+            }
         });
         return Optional.of(new Summary(sorted.getFirst(), sorted.getLast(), frequencies));
+    }
+
+    /** Seconds from departure [i] to the next one, when a minute at least */
+    private static Optional<Long> gapAfter(List<Instant> sorted, int i) {
+        return i + 1 < sorted.size() ? Optional.of(Duration.between(sorted.get(i), sorted.get(i + 1)).toSeconds()).filter(gap -> gap >= 60)
+            : Optional.empty();
     }
 
     private static int minutes(long seconds) {

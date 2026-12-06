@@ -197,6 +197,33 @@ class ServiceHoursServiceTest {
         assertThat(ServiceHoursService.serviceDayDepartures(sunday, List.of())).isEmpty();
     }
 
+    @Test
+    void tellsAFrequencyOnlyWhereItsDeparturesRun() {
+        // Every 20 min from 6:00 to 21:00, then a last one at 23:34 and every 20 min again after midnight
+        List<Instant> departures = new ArrayList<>();
+        IntStream.iterate(6 * 3600, s -> s <= 21 * 3600, s -> s + 1200).forEach(s -> departures.add(at(s)));
+        departures.add(at(23 * 3600 + 34 * 60));
+        IntStream.iterate(24 * 3600 + 14 * 60, s -> s <= 26 * 3600, s -> s + 1200).forEach(s -> departures.add(at(s)));
+
+        List<Frequency> frequencies = ServiceHoursService.summarize(DAY, departures).orElseThrow().frequencies();
+
+        Frequency evening = frequencies.get(4);
+        assertThat(evening.period()).isEqualTo(DayPeriod.EVENING);
+        // 20:00 to 21:00, then 23:34: not "every 20 min" at 22:52, 42 min before the next one
+        assertThat(evening.start()).isEqualTo(at(20 * 3600));
+        assertThat(evening.end()).isEqualTo(at(21 * 3600));
+        assertThat(evening.minMinutes()).isEqualTo(20);
+        assertThat(evening.maxMinutes()).isEqualTo(20);
+        // Continuous with the evening peak's departures
+        assertThat(frequencies.get(3).end()).isEqualTo(evening.start());
+        // The last one of the evening on its own, 40 min before the night's first
+        Frequency late = frequencies.get(5);
+        assertThat(late.period()).isEqualTo(DayPeriod.EVENING);
+        assertThat(late.start()).isEqualTo(at(23 * 3600 + 34 * 60));
+        assertThat(late.departures()).isEqualTo(1);
+        assertThat(frequencies.getLast().period()).isEqualTo(DayPeriod.NIGHT);
+    }
+
     private static Instant at(int seconds) {
         return ParisTime.ofServiceDay(DAY, seconds);
     }
