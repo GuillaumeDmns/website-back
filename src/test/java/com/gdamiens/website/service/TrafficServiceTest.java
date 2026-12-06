@@ -221,6 +221,55 @@ class TrafficServiceTest {
     }
 
     @Test
+    void leavesAnotherLinesStopsNotServedOffALineSharingThem() {
+        // IDFM cites the 340's stops not served under the 140 too, at the stop they share (Gramme, 6 December 2026)
+        String json = """
+            {"disruptions":[{"id":"340","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"TRAVAUX",
+               "severity":"BLOQUANTE","title":"Bus 340 : Travaux - Arrêt(s) non desservi(s)"}],
+             "lines":[
+               {"id":"line:IDFM:C01166","impactedObjects":[{"type":"stop_point","id":"stop_point:IDFM:1003","disruptionIds":["340"]}]},
+               {"id":"line:IDFM:C01340","impactedObjects":[{"type":"stop_point","id":"stop_point:IDFM:1003","disruptionIds":["340"]}]}]}""";
+        TrafficService.StopLookup lookup = new TrafficService.StopLookup() {
+            @Override
+            public Map<String, String> stopAreasOfQuays(Collection<String> quayIds) {
+                return STOPS.stopAreasOfQuays(quayIds);
+            }
+
+            @Override
+            public Map<String, String> names(Collection<String> stopAreaIds) {
+                return STOPS.names(stopAreaIds);
+            }
+
+            @Override
+            public Optional<Set<String>> between(String lineId, String fromId, String toId) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> lineName(String lineId) {
+                return Optional.of(Map.of("C01166", "140", "C01340", "340").get(lineId));
+            }
+        };
+
+        TrafficService.Snapshot parsed = TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), lookup, NOW);
+
+        assertThat(parsed.forLineStops("C01166")).isEmpty();
+        assertThat(parsed.forLineStops("C01340")).extracting(Disruption::id).containsExactly("340");
+        assertThat(parsed.closedStops()).containsExactly(Map.entry("C01340", Set.of("IDFM:70001")));
+        // The stop's own page has it
+        assertThat(parsed.forStopArea("IDFM:70001")).extracting(Disruption::id).containsExactly("340");
+        // Without the line's names, every line citing it
+        assertThat(TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), STOPS, NOW).closedStops())
+            .containsOnlyKeys("C01166", "C01340");
+
+        assertThat(TrafficService.namesLine("Bus 340 : Travaux", "340")).isTrue();
+        assertThat(TrafficService.namesLine("Bus 340 : Travaux", "40")).isFalse();
+        assertThat(TrafficService.namesLine("RER D : Stade de France <> Creil interrompu", "D")).isTrue();
+        assertThat(TrafficService.namesLine("Travaux à la gare", "A")).isFalse();
+        assertThat(TrafficService.namesLine("Ligne N12 - arrêt Cité non desservi", "N12")).isTrue();
+    }
+
+    @Test
     void stopsBetweenTwoStationsOfABranch() {
         assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70002", "IDFM:70004")).contains(Set.of("IDFM:70003"));
         // The terminus at an end of the section with it
@@ -300,6 +349,27 @@ class TrafficServiceTest {
         });
         assertThat(elevators.get("IDFM:70003")).singleElement()
             .satisfies(elevator -> assertThat(elevator.title()).isEqualTo("Ascenseur hors service"));
+    }
+
+    @Test
+    void aStopTellsItsLinesDisruptionsTheBusesInformationAside() {
+        DisruptionsClient disruptionsClient = mock(DisruptionsClient.class);
+        when(disruptionsClient.getDisruptions()).thenReturn(Fixtures.json("prim/disruptions_bulk.json"));
+        ElevatorClient elevatorClient = mock(ElevatorClient.class);
+        when(elevatorClient.getElevators()).thenReturn(tools.jackson.databind.json.JsonMapper.builder().build().readTree("[]"));
+        NetworkRepository networkRepository = mock(NetworkRepository.class);
+        when(networkRepository.findStopAreasOfQuays(any())).thenReturn(Map.of("IDFM:1003", "IDFM:70001"));
+        TrafficService service = new TrafficService(disruptionsClient, elevatorClient, mock(NetworkService.class), networkRepository,
+            new TaskJournal(java.time.Clock.systemUTC()));
+        StopAreaDetail chatelet = new StopAreaDetail("IDFM:70001", "Châtelet", 48.8584, 2.3470, (short) 0, List.of(
+            new LineSummary("C01371", "1", "Métro 1", TransportMode.METRO, "FFCD00", "000000"),
+            new LineSummary("C02000", "38", "38", TransportMode.BUS, "0055C8", "FFFFFF")), List.of(), List.of(), List.of());
+
+        // The bus 38's delays as the metro's stop (the red or orange mark of its badge on the map), not the buses' new
+        // timetables (information)
+        assertThat(service.getStopDisruptions(chatelet)).extracting(Disruption::id)
+            .contains("chatelet-bus-stop-closed", "metro-1-stopped", "bus-38-delays")
+            .doesNotContain("bus-network-info", "metro-1-past");
     }
 
     @Test

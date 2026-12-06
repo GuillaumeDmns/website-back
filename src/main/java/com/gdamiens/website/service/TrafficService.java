@@ -117,6 +117,11 @@ public class TrafficService {
             public Optional<Set<String>> between(String lineId, String fromId, String toId) {
                 return networkService.getLineDetail(lineId).flatMap(detail -> stopsBetween(detail, fromId, toId));
             }
+
+            @Override
+            public Optional<String> lineName(String lineId) {
+                return networkService.getLine(lineId).map(LineSummary::name);
+            }
         };
         this.traffic = new Refreshed<>("traffic", TRAFFIC_MAX_AGE, () -> tasks.run("traffic", () -> {
             Snapshot loaded = parse(disruptionsClient.getDisruptions(), stops, Instant.now());
@@ -212,16 +217,17 @@ public class TrafficService {
     }
 
     /**
-     * @return disruptions of the stop area itself (elevators, stop not served...) and active disruptions of its main
-     *         lines (metro, RER, Transilien, tram). Bus line disruptions are left out: most of them are about other stops.
+     * @return disruptions of the stop area itself (elevators, stop not served...) and active disruptions of its lines:
+     *         every one of its main lines' (metro, RER, Transilien, tram), the other lines' but their information (a bus
+     *         marked disrupted on the map is so on its stops' pages: the 140 at Gramme)
      */
     public List<Disruption> getStopDisruptions(StopAreaDetail stopArea) {
         Snapshot current = traffic.get();
         Set<Disruption> disruptions = new LinkedHashSet<>(current.forStopArea(stopArea.id()));
         disruptions.addAll(elevators.get().getOrDefault(stopArea.id(), List.of()));
-        stopArea.lines().stream()
-            .filter(line -> MAIN_MODES.contains(line.mode()))
-            .forEach(line -> current.forLine(line.id()).stream().filter(Disruption::active).forEach(disruptions::add));
+        stopArea.lines().forEach(line -> current.forLine(line.id()).stream()
+            .filter(disruption -> disruption.active() && (MAIN_MODES.contains(line.mode()) || disruption.severity() != Severity.INFO))
+            .forEach(disruptions::add));
         return distinct(disruptions.stream().sorted(DISRUPTION_ORDER).toList());
     }
 
@@ -272,6 +278,11 @@ public class TrafficService {
          * branch with both
          */
         Optional<Set<String>> between(String lineId, String fromId, String toId);
+
+        /** The line's short name ({@code 340}, {@code D}), empty when unknown */
+        default Optional<String> lineName(String lineId) {
+            return Optional.empty();
+        }
     }
 
     /** See {@link StopLookup#between} */
@@ -379,7 +390,19 @@ public class TrafficService {
                 .filter(Objects::nonNull)
                 .distinct()
                 .forEach(stopAreaId -> stopDisruptions.computeIfAbsent(stopAreaId, k -> new ArrayList<>()).add(disruption));
-            lineQuaysByDisruption.getOrDefault(id, Map.of()).forEach((lineId, quayIds) -> {
+            // IDFM cites a line's stops not served under every line serving them: "Bus 340 : Travaux - Arrêt(s) non
+            // desservi(s)" under the 140 too, at the stops they share. When the title names some of the lines, the others'
+            // pages and stops are left out of it
+            Map<String, Set<String>> lineQuays = lineQuaysByDisruption.getOrDefault(id, Map.of());
+            Set<String> named = disruption.lineIds().isEmpty() && lineQuays.size() > 1
+                ? lineQuays.keySet().stream()
+                    .filter(lineId -> stops.lineName(lineId).filter(name -> namesLine(disruption.title(), name)).isPresent())
+                    .collect(Collectors.toSet())
+                : Set.of();
+            lineQuays.forEach((lineId, quayIds) -> {
+                if (!named.isEmpty() && !named.contains(lineId)) {
+                    return;
+                }
                 if (!disruption.lineIds().contains(lineId)) {
                     lineStopDisruptions.computeIfAbsent(lineId, k -> new ArrayList<>()).add(disruption);
                 }
@@ -487,6 +510,25 @@ public class TrafficService {
         }
         String text = SearchService.normalize(title);
         return text.contains("fin de service") && !text.contains("anticip") && !text.contains("avanc");
+    }
+
+    /**
+     * The title names the line ([name], its short name): a word of it, after a mode's word for a name of one
+     * character ("Bus 340 :", "RER D :", "Ligne 394 -", not the "a" of "à")
+     */
+    static boolean namesLine(String title, String name) {
+        if (title == null || StringUtils.isBlank(name)) {
+            return false;
+        }
+        List<String> words = List.of(SearchService.normalize(title).split("[^a-z0-9]+"));
+        String wanted = SearchService.normalize(name).replaceAll("[^a-z0-9]+", "");
+        for (int i = 0; i < words.size(); i++) {
+            if (words.get(i).equals(wanted)
+                && (wanted.length() > 1 || i > 0 && Set.of("rer", "ligne", "metro", "bus", "tram", "train").contains(words.get(i - 1)))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A title saying the traffic is interrupted ("interrompu", "interruption"), on its sections when it has some */

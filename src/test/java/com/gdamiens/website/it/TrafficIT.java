@@ -54,9 +54,10 @@ class TrafficIT extends IntegrationTest {
     void listsTheDisruptionsOfAStopArea() {
         JsonNode disruptions = user.get("/api/v2/stops/IDFM:70001/disruptions").json();
 
-        // Its elevator, its closed bus stop, the metro 1 stopped
+        // Its elevator, its closed bus stop, the metro 1 stopped, the bus 38's delays (not the buses' information)
         assertThat(disruptions.values().stream().map(disruption -> disruption.path("title").asString())).containsExactlyInAnyOrder(
-            "Ascenseur hors service : Ligne M1 direction Nation", "Bus 38 : arrêt Châtelet non desservi", "Métro 1 : trafic interrompu");
+            "Ascenseur hors service : Ligne M1 direction Nation", "Bus 38 : arrêt Châtelet non desservi", "Métro 1 : trafic interrompu",
+            "Bus 38 : manifestation, retards");
         assertThat(disruptions.values().stream().filter(disruption -> "ELEVATOR".equals(disruption.path("category").asString())))
             .hasSize(1);
         assertThat(user.get("/api/v2/stops/IDFM:99999/disruptions").status()).isEqualTo(404);
