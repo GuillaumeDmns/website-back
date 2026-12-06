@@ -268,7 +268,8 @@ public class TrafficService {
 
         /**
          * Stop areas of the line strictly between two of its stop areas on a branch that has both (that stop area
-         * alone when they are the same); empty when the line has no branch with both
+         * alone when they are the same), and either of them where every such branch ends; empty when the line has no
+         * branch with both
          */
         Optional<Set<String>> between(String lineId, String fromId, String toId);
     }
@@ -282,6 +283,9 @@ public class TrafficService {
             return Optional.of(Set.of(fromId));
         }
         Set<String> between = new HashSet<>();
+        // Ends of the section at a terminus of a branch holding it, and those served beyond it on another
+        Set<String> termini = new HashSet<>();
+        Set<String> served = new HashSet<>();
         boolean found = false;
         for (LineDirection direction : detail.directions()) {
             for (LineBranch branch : direction.branches()) {
@@ -291,9 +295,15 @@ public class TrafficService {
                 if (from >= 0 && to >= 0) {
                     found = true;
                     between.addAll(ids.subList(Math.min(from, to) + 1, Math.max(from, to)));
+                    for (String end : List.of(fromId, toId)) {
+                        int at = ids.indexOf(end);
+                        (at == 0 || at == ids.size() - 1 ? termini : served).add(end);
+                    }
                 }
             }
         }
+        // An end of the section where the line ends: no train gets there either (Creil, the RER D cut from Stade de France)
+        termini.stream().filter(end -> !served.contains(end)).forEach(between::add);
         return found ? Optional.of(between) : Optional.empty();
     }
 
@@ -383,6 +393,16 @@ public class TrafficService {
                         .forEach(stopAreaId -> closedStops.computeIfAbsent(lineId, k -> new HashSet<>()).add(stopAreaId));
                 }
             });
+            // A section said cut by the title of a disruption IDFM only rates PERTURBEE (the RER D "Stade de France <>
+            // Creil interrompu" on 5 December 2026): its stops are closed as a blocking one's, cited or not
+            if (disruption.active() && disruption.severity() == Severity.DISRUPTED && saysInterrupted(disruption.title())) {
+                for (String lineId : disruption.lineIds()) {
+                    Set<String> within = within(disruption, lineId, stops);
+                    if (within != null) {
+                        closedStops.computeIfAbsent(lineId, k -> new HashSet<>()).addAll(within);
+                    }
+                }
+            }
         }
         return new Snapshot(lineDisruptions, stopDisruptions, lineStopDisruptions, closedStops, count);
     }
@@ -467,6 +487,11 @@ public class TrafficService {
         }
         String text = SearchService.normalize(title);
         return text.contains("fin de service") && !text.contains("anticip") && !text.contains("avanc");
+    }
+
+    /** A title saying the traffic is interrupted ("interrompu", "interruption"), on its sections when it has some */
+    static boolean saysInterrupted(String title) {
+        return title != null && SearchService.normalize(title).contains("interr");
     }
 
     /** Elevators out of order, per stop area ({@code zdcid} 71426 → {@code IDFM:71426}) */
