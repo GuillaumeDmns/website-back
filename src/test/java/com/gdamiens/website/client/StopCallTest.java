@@ -141,6 +141,24 @@ class StopCallTest {
     }
 
     @Test
+    void leavesOutTheSignFragmentsMadeToComeBeforeATime() {
+        // "167 Piscine - Patinoire · BUS ESTIME DANS · 37 min" in the departures around Bécon
+        java.util.function.Function<String[], String> note = values -> StopCall.note(java.util.Arrays.stream(values).map(value -> {
+            com.gdamiens.website.client.siri.CallNote callNote = new com.gdamiens.website.client.siri.CallNote();
+            callNote.setValue(value);
+            return callNote;
+        }).toList());
+
+        assertThat(note.apply(new String[]{"BUS ESTIME DANS"})).isNull();
+        assertThat(note.apply(new String[]{"PROCHAIN PASSAGE DANS :"})).isNull();
+        assertThat(note.apply(new String[]{"Bus estimé"})).isNull();
+        // Whole messages kept, the fragment beside them left out
+        assertThat(note.apply(new String[]{"DERNIER PASSAGE", "BUS ESTIME DANS"})).isEqualTo("DERNIER PASSAGE");
+        assertThat(note.apply(new String[]{"ARRET NON DESSERVI"})).isEqualTo("ARRET NON DESSERVI");
+        assertThat(note.apply(new String[]{"Départ estimé dans 5 minutes, voie A"})).isEqualTo("Départ estimé dans 5 minutes, voie A");
+    }
+
+    @Test
     void readsTheStatusesWhateverTheirSpellingAndTheDeparturePlatformFirst() {
         String answer = SiriJson.stopMonitoring(List.of(new SiriJson.Visit("C01742", "Marne-la-Vallée", Instant.parse("2026-10-10T08:00:00Z"),
                 null, "2", null, null, "Châtelet-Les Halles")))
