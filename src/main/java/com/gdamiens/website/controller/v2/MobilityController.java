@@ -290,7 +290,7 @@ public class MobilityController {
     @Operation(summary = "Vehicles of a line between two stops of its branches (directions/branches of GET /lines/{id}), from real time", security = @SecurityRequirement(name = "Auth. Token"))
     public List<Vehicle> getLineVehicles(@Parameter(example = "C01371") @PathVariable String lineId) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
-        return vehicleService.getVehicles(lineId);
+        return vehicleService.getVehiclesWithStops(lineId);
     }
 
     @GetMapping("/lines/{lineId}/run")
