@@ -344,7 +344,12 @@ public class VehicleService {
         Vehicle vehicle = vehicles.stream()
             .filter(v -> v.id().equals(run.id()) || (run.journeyKey() != null && run.journeyKey().equals(v.journeyKey())))
             .findFirst().orElse(null);
-        return new VehicleRun(run.id(), run.name(), run.number(), run.destination(), run.trainLength(), vehicle, past,
+        Map<String, String> destinations = DestinationNames.of(detail);
+        if (vehicle != null) {
+            vehicle = vehicle.withDestination(DestinationNames.named(vehicle.destination(), destinations));
+        }
+        return new VehicleRun(run.id(), run.name(), run.number(),
+            names.getOrDefault(run.destinationId(), DestinationNames.named(run.destination(), destinations)), run.trainLength(), vehicle, past,
             completed(calls(run, names), detail, vehicle, run.destinationId(), run.destination(), rides, closed, names));
     }
 
@@ -359,8 +364,9 @@ public class VehicleService {
     }
 
     /**
-     * {@link #getVehicles} as the apps get them: each one's next calls completed up to its destination with the stops
-     * the real time doesn't give yet ({@link #completed}), never kept from a load to the next
+     * {@link #getVehicles} as the apps get them: each one's destination named as the line's stop area
+     * ({@link DestinationNames}) and its next calls completed up to it with the stops the real time doesn't give yet
+     * ({@link #completed}), never kept from a load to the next
      */
     public List<Vehicle> getVehiclesWithStops(String lineId) {
         List<Vehicle> vehicles = getVehicles(lineId);
@@ -373,7 +379,9 @@ public class VehicleService {
             .forEach(branch -> branch.stops().forEach(stop -> names.putIfAbsent(stop.id(), stop.name()))));
         Map<String, Duration> rides = rides(lineId, Instant.now());
         Set<String> closed = trafficService.getClosedStops(lineId);
+        Map<String, String> destinations = DestinationNames.of(detail.get());
         return vehicles.stream()
+            .map(vehicle -> vehicle.withDestination(DestinationNames.named(vehicle.destination(), destinations)))
             .map(vehicle -> vehicle.withCalls(completed(vehicle.calls(), detail.get(), vehicle, null, vehicle.destination(), rides, closed, names)))
             .toList();
     }

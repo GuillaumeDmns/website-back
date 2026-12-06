@@ -29,6 +29,11 @@ public record Vehicle(String id, String name, String destination, int direction,
                       String toStopName, double progress, Instant expectedAt, Integer delaySeconds, List<VehicleCall> calls,
                       boolean stale, Instant leftAt, String trainLength, @JsonIgnore String journeyKey) {
 
+    public Vehicle withDestination(String destination) {
+        return new Vehicle(id, name, destination, direction, branch, fromStopId, toStopId, toStopName, progress, expectedAt, delaySeconds,
+            calls, stale, leftAt, trainLength, journeyKey);
+    }
+
     public Vehicle withCalls(List<VehicleCall> calls) {
         return new Vehicle(id, name, destination, direction, branch, fromStopId, toStopId, toStopName, progress, expectedAt, delaySeconds,
             calls, stale, leftAt, trainLength, journeyKey);

@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -186,9 +187,12 @@ public class DepartureService {
             Map<GroupKey, List<Departure>> groups = new LinkedHashMap<>();
 
             if (calls != null) {
+                // One name per terminus: the line's stop area name for the real time's (DestinationNames)
+                Map<String, Map<String, String>> destinationNames = new HashMap<>();
                 for (StopCall call : calls) {
                     LineSummary line = lines.get(call.lineId());
-                    String destination = call.destination();
+                    String destination = line == null ? call.destination() : DestinationNames.named(call.destination(),
+                        destinationNames.computeIfAbsent(line.id(), id -> networkService.getLineDetail(id).map(DestinationNames::of).orElse(Map.of())));
                     Departure departure = toDeparture(call, line);
 
                     if (line != null && destination != null && departure != null && boards(call, stop) && current(departure, now)) {
