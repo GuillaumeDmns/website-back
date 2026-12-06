@@ -103,6 +103,32 @@ class TrafficServiceTest {
     private final TrafficService.Snapshot snapshot = TrafficService.parse(Fixtures.json("prim/disruptions_bulk.json"), STOPS, NOW);
 
     @Test
+    void leavesALinesUsualEndOfServiceOutOfItsDisruptions() {
+        // T14 at 22:50, 5 December 2026: BLOQUANTE for its last train gone at 22:35
+        String json = """
+            {"disruptions":[
+              {"id":"end","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"PERTURBATION",
+               "severity":"BLOQUANTE","title":"Trafic interrompu sur toute la ligne jusqu'à 23h00 (fin de service)"},
+              {"id":"early","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"TRAVAUX",
+               "severity":"BLOQUANTE","title":"Fin de service anticipée à 21h30","message":"Travaux"},
+              {"id":"works","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"TRAVAUX",
+               "severity":"BLOQUANTE","title":"Bus 21 : Travaux - Arrêt(s) non desservi(s)","message":"De 21h jusqu'à la fin de service"}],
+             "lines":[{"id":"line:IDFM:C02732","impactedObjects":[{"type":"line","id":"line:IDFM:C02732","disruptionIds":["end","early","works"]}]}]}""";
+
+        List<Disruption> disruptions = TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), STOPS, NOW)
+            .forLine("C02732");
+
+        // IDFM's level otherwise, whatever the title says
+        assertThat(disruptions).extracting(Disruption::id, Disruption::severity).containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple("end", Severity.INFO),
+            org.assertj.core.groups.Tuple.tuple("early", Severity.BLOCKING),
+            org.assertj.core.groups.Tuple.tuple("works", Severity.BLOCKING));
+        assertThat(TrafficService.isEndOfService("RER D : FIN DE SERVICE à 0h30")).isTrue();
+        assertThat(TrafficService.isEndOfService("Fin de service avancée")).isFalse();
+        assertThat(TrafficService.isEndOfService(null)).isFalse();
+    }
+
+    @Test
     void readsActiveDisruptionsOfALine() {
         Disruption stopped = snapshot.forLine("C01371").stream()
             .filter(disruption -> disruption.id().equals("metro-1-stopped")).findFirst().orElseThrow();

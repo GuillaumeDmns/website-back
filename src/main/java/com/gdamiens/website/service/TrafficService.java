@@ -425,7 +425,10 @@ public class TrafficService {
         }
 
         String cause = StringUtils.trimToNull(node.path("cause").asString(null));
-        Severity severity = switch (node.path("severity").asString("")) {
+        String title = StringUtils.trimToNull(node.path("title").asString(null));
+        // IDFM's own level, but a line's usual end of service is no disruption (the T14's "Trafic interrompu sur toute
+        // la ligne jusqu'à 23h00 (fin de service)", BLOQUANTE at 22:50)
+        Severity severity = isEndOfService(title) ? Severity.INFO : switch (node.path("severity").asString("")) {
             case "BLOQUANTE" -> Severity.BLOCKING;
             case "PERTURBEE" -> Severity.DISRUPTED;
             default -> Severity.INFO;
@@ -446,12 +449,24 @@ public class TrafficService {
             .toList();
         Set<String> allLineIds = new LinkedHashSet<>(lineIds);
         sections.forEach(section -> allLineIds.add(section.lineId()));
-        String title = StringUtils.trimToNull(node.path("title").asString(null));
 
         return new Disruption(node.path("id").asString(""), severity, "TRAVAUX".equals(cause) ? Category.WORKS : Category.TRAFFIC,
             title != null ? title : StringUtils.trimToNull(node.path("shortMessage").asString(null)),
             toPlainText(node.path("message").asString(null)), cause, start, end, active,
             ParisTime.parseNavitia(node.path("lastUpdate").asString(null)), List.copyOf(allLineIds), sections);
+    }
+
+    /**
+     * A title saying the line's service ends ("fin de service"), not that it ends early ("fin de service anticipée",
+     * "avancée"): the message only tells when the last trains run. The title only: a message's details often say how
+     * long a real disruption lasts ("jusqu'à la fin de service").
+     */
+    static boolean isEndOfService(String title) {
+        if (title == null) {
+            return false;
+        }
+        String text = SearchService.normalize(title);
+        return text.contains("fin de service") && !text.contains("anticip") && !text.contains("avanc");
     }
 
     /** Elevators out of order, per stop area ({@code zdcid} 71426 → {@code IDFM:71426}) */
