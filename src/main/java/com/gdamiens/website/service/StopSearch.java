@@ -39,6 +39,20 @@ public class StopSearch {
     /** Left out of the query words: "gare de lyon" finds "Gare Lyon" too */
     private static final Set<String> STOP_WORDS = Set.of("de", "du", "des", "la", "le", "les", "d", "l", "et", "a", "au", "aux", "sur", "en");
 
+    /**
+     * Words naming what a stop is rather than which one: optional when the name doesn't have them ("gare de Becon" finds
+     * "Bécon les Bruyères"), the stop areas having them first
+     */
+    private static final Set<String> KIND_WORDS = Set.of("gare", "station", "arret");
+
+    private static final Set<TransportMode> RAIL_MODES = EnumSet.of(TransportMode.RER, TransportMode.TRANSILIEN, TransportMode.TER);
+
+    /** A word a stop area's name may lack and still be the one asked for: a small word or a kind of stop */
+    static boolean isOptional(String word) {
+        String normalized = ABBREVIATIONS.getOrDefault(word, word);
+        return STOP_WORDS.contains(normalized) || KIND_WORDS.contains(normalized);
+    }
+
     private static final Map<String, String> ABBREVIATIONS = Map.of(
         "st", "saint", "ste", "sainte", "pte", "porte", "av", "avenue", "bd", "boulevard", "pl", "place", "gde", "grande");
 
@@ -117,8 +131,13 @@ public class StopSearch {
             return List.of();
         }
         String fullQuery = String.join(" ", all);
-        return index().entries().stream()
-            .map(entry -> new Scored(entry, score(entry, words, fullQuery, lat, lon)))
+        List<Entry> entries = index().entries();
+        // The kind of stop typed is only left aside when no stop area's name has it ("gare de lyon" is Gare de Lyon
+        // alone, "gare de becon" Bécon les Bruyères)
+        boolean lenient = words.stream().anyMatch(KIND_WORDS::contains)
+            && entries.stream().noneMatch(entry -> score(entry, words, fullQuery, lat, lon, false) > 0);
+        return entries.stream()
+            .map(entry -> new Scored(entry, score(entry, words, fullQuery, lat, lon, lenient)))
             .filter(scored -> scored.score() > 0)
             .sorted(Comparator.comparingDouble(Scored::score).reversed().thenComparing(scored -> scored.entry().name().length()))
             .limit(limit)
@@ -127,12 +146,18 @@ public class StopSearch {
             .toList();
     }
 
-    /**
-     * 0 when a query word matches neither the name nor the town. Each word scores 3 when it is a word of the name, 2
-     * the start of one, 1 with a typo or in the town; then bonuses for the whole name, heavy modes, lines and closeness.
-     */
     static double score(Entry entry, List<String> words, String fullQuery, Double lat, Double lon) {
+        return score(entry, words, fullQuery, lat, lon, false);
+    }
+
+    /**
+     * 0 when a query word matches neither the name nor the town ([lenient]: {@link #KIND_WORDS} aside, unless every
+     * word is one of them). Each word scores 3 when it is a word of the name, 2 the start of one ("gare" for a railway
+     * station too), 1 with a typo or in the town; then bonuses for the whole name, heavy modes, lines and closeness.
+     */
+    static double score(Entry entry, List<String> words, String fullQuery, Double lat, Double lon, boolean lenient) {
         int points = 0;
+        boolean onlyKinds = !lenient || KIND_WORDS.containsAll(words);
         for (String word : words) {
             int best = 0;
             for (String nameWord : entry.nameWords()) {
@@ -144,7 +169,11 @@ public class StopSearch {
             if (best == 0 && entry.townWords().stream().anyMatch(townWord -> townWord.startsWith(word))) {
                 best = 1;
             }
-            if (best == 0) {
+            if (best == 0 && !onlyKinds && "gare".equals(word) && entry.lines().stream().anyMatch(line -> RAIL_MODES.contains(line.mode()))) {
+                // A railway station is what "gare" says
+                best = 2;
+            }
+            if (best == 0 && !(KIND_WORDS.contains(word) && !onlyKinds)) {
                 return 0;
             }
             points += best;
