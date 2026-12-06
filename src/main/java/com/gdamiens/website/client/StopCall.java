@@ -149,13 +149,27 @@ public record StopCall(String lineId, String destination, Instant aimedDeparture
         return value.equalsIgnoreCase("boarding") ? true : null;
     }
 
-    private static String note(List<CallNote> notes) {
+    /**
+     * The notes, but the operator's sign fragments made to come before a time ("BUS ESTIME DANS", "PROCHAIN PASSAGE
+     * DANS"): shown alone they say nothing ("167 · BUS ESTIME DANS · 37 min"). Whole messages ("DERNIER PASSAGE",
+     * "ARRET NON DESSERVI") are kept.
+     */
+    static String note(List<CallNote> notes) {
         if (notes == null) {
             return null;
         }
         return StringUtils.trimToNull(notes.stream().map(CallNote::getValue).map(StringUtils::trimToNull).filter(Objects::nonNull)
+            .filter(note -> !isTimeFragment(note))
             .distinct().collect(Collectors.joining(" · ")));
     }
+
+    /** A sign's text ending where its time comes: "… DANS", "… ESTIME" */
+    static boolean isTimeFragment(String note) {
+        return SIGN_FRAGMENT.matcher(StringUtils.stripAccents(note)).find();
+    }
+
+    private static final java.util.regex.Pattern SIGN_FRAGMENT =
+        java.util.regex.Pattern.compile("(?i)(\\bdans|\\bestimee?s?)\\s*[:.…-]*\\s*$");
 
 
     /** {@code STIF:Line::C01371:} → {@code C01371} */

@@ -84,16 +84,21 @@ class TrafficServiceTest {
 
     /** A blocking disruption of the RER A citing its 5 stations, cut [from] → [to] (none: no section) */
     private static tools.jackson.databind.JsonNode rerACut(String... sections) {
+        return rerACut("BLOQUANTE", "RER A : interruptions et perturbations", true, sections);
+    }
+
+    /** A disruption of the RER A at [severity], citing its 5 stations or not, cut [from] → [to] */
+    private static tools.jackson.databind.JsonNode rerACut(String severity, String title, boolean citing, String... sections) {
         StringBuilder json = new StringBuilder("{\"disruptions\":[{\"id\":\"cut\",\"applicationPeriods\":[{\"begin\":\"20200101T000000\","
-            + "\"end\":\"20991231T235959\"}],\"lastUpdate\":\"20261202T174538\",\"cause\":\"PERTURBATION\",\"severity\":\"BLOQUANTE\","
-            + "\"title\":\"RER A : interruptions et perturbations\",\"message\":\"Interrompu\",\"impactedSections\":[");
+            + "\"end\":\"20991231T235959\"}],\"lastUpdate\":\"20261202T174538\",\"cause\":\"PERTURBATION\",\"severity\":\"" + severity + "\","
+            + "\"title\":\"" + title + "\",\"message\":\"Interrompu\",\"impactedSections\":[");
         for (int k = 0; k < sections.length; k += 2) {
             json.append(k == 0 ? "" : ",").append("{\"lineId\":\"line:IDFM:C01742\",\"from\":{\"type\":\"stop_area\",\"id\":\"stop_area:")
                 .append(sections[k]).append("\"},\"to\":{\"type\":\"stop_area\",\"id\":\"stop_area:").append(sections[k + 1]).append("\"}}");
         }
         json.append("]}],\"lines\":[{\"id\":\"line:IDFM:C01742\",\"impactedObjects\":[{\"type\":\"line\",\"id\":\"line:IDFM:C01742\","
             + "\"disruptionIds\":[\"cut\"]}");
-        for (int n = 1; n <= 5; n++) {
+        for (int n = 1; citing && n <= 5; n++) {
             json.append(",{\"type\":\"stop_point\",\"id\":\"stop_point:IDFM:monomodalStopPlace:4300").append(n)
                 .append("\",\"disruptionIds\":[\"cut\"]}");
         }
@@ -101,6 +106,32 @@ class TrafficServiceTest {
     }
 
     private final TrafficService.Snapshot snapshot = TrafficService.parse(Fixtures.json("prim/disruptions_bulk.json"), STOPS, NOW);
+
+    @Test
+    void leavesALinesUsualEndOfServiceOutOfItsDisruptions() {
+        // T14 at 22:50, 5 December 2026: BLOQUANTE for its last train gone at 22:35
+        String json = """
+            {"disruptions":[
+              {"id":"end","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"PERTURBATION",
+               "severity":"BLOQUANTE","title":"Trafic interrompu sur toute la ligne jusqu'à 23h00 (fin de service)"},
+              {"id":"early","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"TRAVAUX",
+               "severity":"BLOQUANTE","title":"Fin de service anticipée à 21h30","message":"Travaux"},
+              {"id":"works","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"TRAVAUX",
+               "severity":"BLOQUANTE","title":"Bus 21 : Travaux - Arrêt(s) non desservi(s)","message":"De 21h jusqu'à la fin de service"}],
+             "lines":[{"id":"line:IDFM:C02732","impactedObjects":[{"type":"line","id":"line:IDFM:C02732","disruptionIds":["end","early","works"]}]}]}""";
+
+        List<Disruption> disruptions = TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), STOPS, NOW)
+            .forLine("C02732");
+
+        // IDFM's level otherwise, whatever the title says
+        assertThat(disruptions).extracting(Disruption::id, Disruption::severity).containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple("end", Severity.INFO),
+            org.assertj.core.groups.Tuple.tuple("early", Severity.BLOCKING),
+            org.assertj.core.groups.Tuple.tuple("works", Severity.BLOCKING));
+        assertThat(TrafficService.isEndOfService("RER D : FIN DE SERVICE à 0h30")).isTrue();
+        assertThat(TrafficService.isEndOfService("Fin de service avancée")).isFalse();
+        assertThat(TrafficService.isEndOfService(null)).isFalse();
+    }
 
     @Test
     void readsActiveDisruptionsOfALine() {
@@ -166,17 +197,83 @@ class TrafficServiceTest {
         // As the RER A on 2 December 2026: cut between Vincennes and Val de Fontenay, next to each other, its 46 stations
         // cited as "very disrupted": none closed
         assertThat(TrafficService.parse(rerACut("IDFM:70002", "IDFM:70003"), RER_A_STOPS, NOW).closedStops()).isEmpty();
-        // Cut from the 2nd to the 5th station (either way round): the 3rd and the 4th
+        // Cut from the 2nd to the 4th station (either way round): the 3rd
+        assertThat(TrafficService.parse(rerACut("IDFM:70004", "IDFM:70002"), RER_A_STOPS, NOW).closedStops())
+            .containsExactly(Map.entry("C01742", Set.of("IDFM:70003")));
+        // ... to the 5th, the terminus: no train gets there either
         assertThat(TrafficService.parse(rerACut("IDFM:70005", "IDFM:70002"), RER_A_STOPS, NOW).closedStops())
-            .containsExactly(Map.entry("C01742", Set.of("IDFM:70003", "IDFM:70004")));
+            .containsExactly(Map.entry("C01742", Set.of("IDFM:70003", "IDFM:70004", "IDFM:70005")));
         // A section the branches can't place: every station cited, as without sections
         assertThat(TrafficService.parse(rerACut("IDFM:70002", "IDFM:79999"), RER_A_STOPS, NOW).closedStops().get("C01742")).hasSize(5);
         assertThat(TrafficService.parse(rerACut(), RER_A_STOPS, NOW).closedStops().get("C01742")).hasSize(5);
     }
 
     @Test
+    void closesASectionTheTitleSaysCutThoughIdfmOnlyRatesItDisrupted() {
+        // "RER D : Stade de France <> Creil interrompu", PERTURBEE, its section given, no station cited
+        assertThat(TrafficService.parse(rerACut("PERTURBEE", "RER A : W <> Y interrompu du 05 au 06/12.", false, "IDFM:70002", "IDFM:70005"),
+            RER_A_STOPS, NOW).closedStops()).containsExactly(Map.entry("C01742", Set.of("IDFM:70003", "IDFM:70004", "IDFM:70005")));
+        // Slowed down, not cut; or cut without saying where
+        assertThat(TrafficService.parse(rerACut("PERTURBEE", "RER A : trafic perturbé entre W et Y", false, "IDFM:70002", "IDFM:70005"),
+            RER_A_STOPS, NOW).closedStops()).isEmpty();
+        assertThat(TrafficService.parse(rerACut("PERTURBEE", "RER A : trafic interrompu", true), RER_A_STOPS, NOW).closedStops()).isEmpty();
+        assertThat(TrafficService.saysInterrupted("Interruption de trafic entre A et B")).isTrue();
+    }
+
+    @Test
+    void leavesAnotherLinesStopsNotServedOffALineSharingThem() {
+        // IDFM cites the 340's stops not served under the 140 too, at the stop they share (Gramme, 6 December 2026)
+        String json = """
+            {"disruptions":[{"id":"340","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"TRAVAUX",
+               "severity":"BLOQUANTE","title":"Bus 340 : Travaux - Arrêt(s) non desservi(s)"}],
+             "lines":[
+               {"id":"line:IDFM:C01166","impactedObjects":[{"type":"stop_point","id":"stop_point:IDFM:1003","disruptionIds":["340"]}]},
+               {"id":"line:IDFM:C01340","impactedObjects":[{"type":"stop_point","id":"stop_point:IDFM:1003","disruptionIds":["340"]}]}]}""";
+        TrafficService.StopLookup lookup = new TrafficService.StopLookup() {
+            @Override
+            public Map<String, String> stopAreasOfQuays(Collection<String> quayIds) {
+                return STOPS.stopAreasOfQuays(quayIds);
+            }
+
+            @Override
+            public Map<String, String> names(Collection<String> stopAreaIds) {
+                return STOPS.names(stopAreaIds);
+            }
+
+            @Override
+            public Optional<Set<String>> between(String lineId, String fromId, String toId) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> lineName(String lineId) {
+                return Optional.of(Map.of("C01166", "140", "C01340", "340").get(lineId));
+            }
+        };
+
+        TrafficService.Snapshot parsed = TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), lookup, NOW);
+
+        assertThat(parsed.forLineStops("C01166")).isEmpty();
+        assertThat(parsed.forLineStops("C01340")).extracting(Disruption::id).containsExactly("340");
+        assertThat(parsed.closedStops()).containsExactly(Map.entry("C01340", Set.of("IDFM:70001")));
+        // The stop's own page has it
+        assertThat(parsed.forStopArea("IDFM:70001")).extracting(Disruption::id).containsExactly("340");
+        // Without the line's names, every line citing it
+        assertThat(TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), STOPS, NOW).closedStops())
+            .containsOnlyKeys("C01166", "C01340");
+
+        assertThat(TrafficService.namesLine("Bus 340 : Travaux", "340")).isTrue();
+        assertThat(TrafficService.namesLine("Bus 340 : Travaux", "40")).isFalse();
+        assertThat(TrafficService.namesLine("RER D : Stade de France <> Creil interrompu", "D")).isTrue();
+        assertThat(TrafficService.namesLine("Travaux à la gare", "A")).isFalse();
+        assertThat(TrafficService.namesLine("Ligne N12 - arrêt Cité non desservi", "N12")).isTrue();
+    }
+
+    @Test
     void stopsBetweenTwoStationsOfABranch() {
-        assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70001", "IDFM:70004")).contains(Set.of("IDFM:70002", "IDFM:70003"));
+        assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70002", "IDFM:70004")).contains(Set.of("IDFM:70003"));
+        // The terminus at an end of the section with it
+        assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70001", "IDFM:70004")).contains(Set.of("IDFM:70001", "IDFM:70002", "IDFM:70003"));
         assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70003", "IDFM:70003")).contains(Set.of("IDFM:70003"));
         assertThat(TrafficService.stopsBetween(RER_A, "IDFM:70003", "IDFM:79999")).isEmpty();
     }
@@ -252,6 +349,27 @@ class TrafficServiceTest {
         });
         assertThat(elevators.get("IDFM:70003")).singleElement()
             .satisfies(elevator -> assertThat(elevator.title()).isEqualTo("Ascenseur hors service"));
+    }
+
+    @Test
+    void aStopTellsItsLinesDisruptionsTheBusesInformationAside() {
+        DisruptionsClient disruptionsClient = mock(DisruptionsClient.class);
+        when(disruptionsClient.getDisruptions()).thenReturn(Fixtures.json("prim/disruptions_bulk.json"));
+        ElevatorClient elevatorClient = mock(ElevatorClient.class);
+        when(elevatorClient.getElevators()).thenReturn(tools.jackson.databind.json.JsonMapper.builder().build().readTree("[]"));
+        NetworkRepository networkRepository = mock(NetworkRepository.class);
+        when(networkRepository.findStopAreasOfQuays(any())).thenReturn(Map.of("IDFM:1003", "IDFM:70001"));
+        TrafficService service = new TrafficService(disruptionsClient, elevatorClient, mock(NetworkService.class), networkRepository,
+            new TaskJournal(java.time.Clock.systemUTC()));
+        StopAreaDetail chatelet = new StopAreaDetail("IDFM:70001", "Châtelet", 48.8584, 2.3470, (short) 0, List.of(
+            new LineSummary("C01371", "1", "Métro 1", TransportMode.METRO, "FFCD00", "000000"),
+            new LineSummary("C02000", "38", "38", TransportMode.BUS, "0055C8", "FFFFFF")), List.of(), List.of(), List.of());
+
+        // The bus 38's delays as the metro's stop (the red or orange mark of its badge on the map), not the buses' new
+        // timetables (information)
+        assertThat(service.getStopDisruptions(chatelet)).extracting(Disruption::id)
+            .contains("chatelet-bus-stop-closed", "metro-1-stopped", "bus-38-delays")
+            .doesNotContain("bus-network-info", "metro-1-past");
     }
 
     @Test

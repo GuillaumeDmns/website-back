@@ -294,14 +294,14 @@ public class VehicleService {
         if (journey == null) {
             return Optional.empty();
         }
-        return Optional.of(run(journey, detail.get(), vehicles, stopAreas, now));
+        return Optional.of(run(journey, detail.get(), vehicles, stopAreas, rides(lineId, now), trafficService.getClosedStops(lineId), now));
     }
 
     /** Off the scheduled time asked for a departure, at most this to be the same journey (without a train number) */
     private static final Duration SAME_RUN = Duration.ofSeconds(90);
 
     private VehicleRun run(EstimatedVehicleJourney journey, LineDetail detail, List<Vehicle> vehicles, Map<String, String> stopAreas,
-                           Instant now) {
+                           Map<String, Duration> rides, Set<String> closed, Instant now) {
         Map<String, String> names = new HashMap<>();
         detail.directions().forEach(direction -> direction.branches()
             .forEach(branch -> branch.stops().forEach(stop -> names.putIfAbsent(stop.id(), stop.name()))));
@@ -344,7 +344,105 @@ public class VehicleService {
         Vehicle vehicle = vehicles.stream()
             .filter(v -> v.id().equals(run.id()) || (run.journeyKey() != null && run.journeyKey().equals(v.journeyKey())))
             .findFirst().orElse(null);
-        return new VehicleRun(run.id(), run.name(), run.number(), run.destination(), run.trainLength(), vehicle, past, calls(run, names));
+        Map<String, String> destinations = DestinationNames.of(detail);
+        if (vehicle != null) {
+            vehicle = vehicle.withDestination(DestinationNames.named(vehicle.destination(), destinations));
+        }
+        return new VehicleRun(run.id(), run.name(), run.number(),
+            names.getOrDefault(run.destinationId(), DestinationNames.named(run.destination(), destinations)), run.trainLength(), vehicle, past,
+            completed(calls(run, names), detail, vehicle, run.destinationId(), run.destination(), rides, closed, names));
+    }
+
+    /** Index of the first stop of the branch from [from] on named [name], -1 without */
+    private static int destinationByName(LineBranch branch, String name, int from) {
+        for (int k = from; k < branch.stops().size(); k++) {
+            if (name.equalsIgnoreCase(branch.stops().get(k).name())) {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * {@link #getVehicles} as the apps get them: each one's destination named as the line's stop area
+     * ({@link DestinationNames}) and its next calls completed up to it with the stops the real time doesn't give yet
+     * ({@link #completed}), never kept from a load to the next
+     */
+    public List<Vehicle> getVehiclesWithStops(String lineId) {
+        List<Vehicle> vehicles = getVehicles(lineId);
+        Optional<LineDetail> detail = vehicles.isEmpty() ? Optional.empty() : networkService.getLineDetail(lineId);
+        if (detail.isEmpty()) {
+            return vehicles;
+        }
+        Map<String, String> names = new HashMap<>();
+        detail.get().directions().forEach(direction -> direction.branches()
+            .forEach(branch -> branch.stops().forEach(stop -> names.putIfAbsent(stop.id(), stop.name()))));
+        Map<String, Duration> rides = rides(lineId, Instant.now());
+        Set<String> closed = trafficService.getClosedStops(lineId);
+        Map<String, String> destinations = DestinationNames.of(detail.get());
+        return vehicles.stream()
+            .map(vehicle -> vehicle.withDestination(DestinationNames.named(vehicle.destination(), destinations)))
+            .map(vehicle -> vehicle.withCalls(completed(vehicle.calls(), detail.get(), vehicle, null, vehicle.destination(), rides, closed, names)))
+            .toList();
+    }
+
+    /**
+     * [next] completed with the stops of its branch the real time doesn't give yet, up to its destination (the branch's
+     * end when neither its id nor its name is known), estimated from the line's usual rides after its last call: the
+     * RATP gives a metro 1 at its La Défense terminus with that stop alone. Stops [closed] are skipped; none past a ride
+     * the schedule doesn't know.
+     *
+     * @param vehicle         where it is, when placed: its branch first
+     * @param destinationName its destination's name, when its id is unknown (a vehicle followed stop by stop)
+     */
+    static List<VehicleCall> completed(List<VehicleCall> next, LineDetail detail, Vehicle vehicle, String destinationId,
+                                       String destinationName, Map<String, Duration> rides, Set<String> closed, Map<String, String> names) {
+        if (next.isEmpty() || next.getLast().stopId().equals(destinationId)) {
+            return next;
+        }
+        List<String> given = next.stream().map(VehicleCall::stopId).toList();
+        // Its branch: the vehicle's, else the first one serving its calls in their order, then its destination
+        List<LineBranch> branches = new ArrayList<>();
+        if (vehicle != null && vehicle.direction() < detail.directions().size()
+            && vehicle.branch() < detail.directions().get(vehicle.direction()).branches().size()) {
+            branches.add(detail.directions().get(vehicle.direction()).branches().get(vehicle.branch()));
+        }
+        detail.directions().forEach(direction -> branches.addAll(direction.branches()));
+        for (LineBranch branch : branches) {
+            List<String> ids = branch.stops().stream().map(StopRef::id).toList();
+            int at = -1;
+            boolean inOrder = true;
+            for (String stopId : given) {
+                int found = ids.subList(at + 1, ids.size()).indexOf(stopId);
+                if (found < 0) {
+                    inOrder = false;
+                    break;
+                }
+                at += found + 1;
+            }
+            int end = destinationId != null ? ids.subList(at + 1, ids.size()).indexOf(destinationId) + at + 1
+                : destinationName != null ? destinationByName(branch, destinationName, at + 1)
+                : ids.size() - 1;
+            if (!inOrder || end <= at) {
+                continue;
+            }
+            List<VehicleCall> completed = new ArrayList<>(next);
+            VehicleCall last = next.getLast();
+            Instant time = last.departureAt() != null ? last.departureAt() : last.expectedAt();
+            for (int k = at + 1; k <= end; k++) {
+                Duration ride = rides.get(rideKey(ids.get(k - 1), ids.get(k)));
+                if (ride == null) {
+                    break;
+                }
+                time = time.plus(ride);
+                if (!closed.contains(ids.get(k))) {
+                    completed.add(new VehicleCall(ids.get(k), names.getOrDefault(ids.get(k), branch.stops().get(k).name()), time, null, null,
+                        null, true));
+                }
+            }
+            return completed;
+        }
+        return next;
     }
 
     private static PastCall pastCall(String stopAreaId, String name, Instant arrival, Instant departure, Instant aimedArrival,

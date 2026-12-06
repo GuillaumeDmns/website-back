@@ -102,7 +102,7 @@ class ServiceHoursServiceTest {
         trip(calls, "east-2-bis", 6 * 3600 + 600, "A", "B", "C", "D");
         trip(calls, "west-1", 7 * 3600, "D", "C", "B", "A");
 
-        List<ServiceDirection> directions = ServiceHoursService.directions(detail, calls, DAY);
+        List<ServiceDirection> directions = ServiceHoursService.directions(detail, calls, List.of(), DAY);
 
         assertThat(directions).hasSize(2);
         ServiceDirection east = directions.getFirst();
@@ -119,6 +119,109 @@ class ServiceHoursServiceTest {
         ServiceDirection west = directions.get(1);
         assertThat(west.at().id()).isEqualTo("D");
         assertThat(west.first()).isEqualTo(ParisTime.ofServiceDay(DAY, 7 * 3600));
+    }
+
+    @Test
+    void endsTheEveningWithTheTrainsOfTheNextDaysTimetableLeavingAfterMidnight() {
+        // Line L at Bécon, Sunday 6 December 2026: the GTFS day starts with Saturday night's last trains (0:07 to 0:53)
+        // and ends with some of Sunday night's (24:06 to 24:24); Monday's starts with Sunday night's others (0:07 to 0:53)
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        List<Instant> departures = new ArrayList<>();
+        for (LocalDate day : List.of(sunday, sunday.plusDays(1))) {
+            IntStream.iterate(7 * 60, s -> s <= 53 * 60, s -> s + 15 * 60).forEach(s -> departures.add(ParisTime.ofServiceDay(day, s)));
+            IntStream.iterate(5 * 3600 + 20 * 60, s -> s <= 24 * 3600 + 24 * 60, s -> s + 15 * 60)
+                .forEach(s -> departures.add(ParisTime.ofServiceDay(day, s)));
+        }
+
+        List<Instant> day = ServiceHoursService.serviceDayDepartures(sunday, departures);
+
+        // From Sunday 5:20 to Monday 0:52, not from Sunday 0:07 to Monday 0:24
+        assertThat(day.getFirst()).isEqualTo(Instant.parse("2026-12-06T04:20:00Z"));
+        assertThat(day.getLast()).isEqualTo(Instant.parse("2026-12-06T23:52:00Z"));
+        assertThat(day).doesNotHaveDuplicates().isSorted();
+    }
+
+    @Test
+    void givesANightBusTheNightAfterItsServiceDay() {
+        // N52 at Place de Belgique: every 20 min from 0:14 to 6:14 each GTFS day, and one at 23:34
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        List<Instant> departures = new ArrayList<>();
+        for (LocalDate day : List.of(sunday, sunday.plusDays(1))) {
+            IntStream.iterate(14 * 60, s -> s <= 6 * 3600 + 14 * 60, s -> s + 20 * 60).forEach(s -> departures.add(ParisTime.ofServiceDay(day, s)));
+            departures.add(ParisTime.ofServiceDay(day, 23 * 3600 + 34 * 60));
+        }
+
+        List<Instant> night = ServiceHoursService.serviceDayDepartures(sunday, departures);
+
+        // Sunday 23:34 to Monday 6:14, not the end of Saturday night
+        assertThat(night.getFirst()).isEqualTo(Instant.parse("2026-12-06T22:34:00Z"));
+        assertThat(night.getLast()).isEqualTo(Instant.parse("2026-12-07T05:14:00Z"));
+        assertThat(night).hasSize(20);
+
+        // The next day's timetable lost (no night service): Saturday night's end is no service of Sunday's
+        List<Instant> lastNight = departures.stream().filter(departure -> departure.isBefore(Instant.parse("2026-12-06T12:00:00Z"))).toList();
+        assertThat(ServiceHoursService.serviceDayDepartures(sunday, lastNight)).isEmpty();
+        // ... but Saturday's
+        assertThat(ServiceHoursService.serviceDayDepartures(sunday.minusDays(1), lastNight)).hasSize(19);
+    }
+
+    @Test
+    void neverStartsTheDayAfterItsLastDeparture() {
+        // Bus 178 at Faubourg de l'Arche: 6:00 to 0:13, the GTFS day starting with the night before's 0:02 to 0:32
+        LocalDate day = LocalDate.of(2026, 12, 5);
+        List<Instant> departures = new ArrayList<>();
+        for (LocalDate gtfsDay : List.of(day, day.plusDays(1))) {
+            List.of(2 * 60, 17 * 60, 32 * 60).forEach(s -> departures.add(ParisTime.ofServiceDay(gtfsDay, s)));
+            IntStream.iterate(6 * 3600, s -> s <= 24 * 3600 + 13 * 60, s -> s + 13 * 60).forEach(s -> departures.add(ParisTime.ofServiceDay(gtfsDay, s)));
+        }
+
+        ServiceHoursService.Summary summary = ServiceHoursService.summarize(day, ServiceHoursService.serviceDayDepartures(day, departures)).orElseThrow();
+
+        assertThat(summary.first()).isEqualTo(ParisTime.ofServiceDay(day, 6 * 3600));
+        // 0:32 the next night, after the 0:13 ending the GTFS day
+        assertThat(summary.last()).isEqualTo(ParisTime.ofServiceDay(day, 24 * 3600 + 32 * 60));
+        assertThat(summary.first()).isBefore(summary.last());
+    }
+
+    @Test
+    void leavesADepartureAfterMidnightToTheEveningBefore() {
+        // A replacement bus leaving once, Friday 0:25: Thursday night's, not Friday's
+        LocalDate friday = LocalDate.of(2026, 12, 5);
+        List<Instant> once = List.of(ParisTime.ofServiceDay(friday, 25 * 60));
+
+        assertThat(ServiceHoursService.serviceDayDepartures(friday, once)).isEmpty();
+        assertThat(ServiceHoursService.serviceDayDepartures(friday.minusDays(1), once)).containsExactlyElementsOf(once);
+        // A line running on weekdays only: nothing on Sunday from Monday's timetable
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        assertThat(ServiceHoursService.serviceDayDepartures(sunday, List.of(ParisTime.ofServiceDay(sunday.plusDays(1), 6 * 3600)))).isEmpty();
+        assertThat(ServiceHoursService.serviceDayDepartures(sunday, List.of())).isEmpty();
+    }
+
+    @Test
+    void tellsAFrequencyOnlyWhereItsDeparturesRun() {
+        // Every 20 min from 6:00 to 21:00, then a last one at 23:34 and every 20 min again after midnight
+        List<Instant> departures = new ArrayList<>();
+        IntStream.iterate(6 * 3600, s -> s <= 21 * 3600, s -> s + 1200).forEach(s -> departures.add(at(s)));
+        departures.add(at(23 * 3600 + 34 * 60));
+        IntStream.iterate(24 * 3600 + 14 * 60, s -> s <= 26 * 3600, s -> s + 1200).forEach(s -> departures.add(at(s)));
+
+        List<Frequency> frequencies = ServiceHoursService.summarize(DAY, departures).orElseThrow().frequencies();
+
+        Frequency evening = frequencies.get(4);
+        assertThat(evening.period()).isEqualTo(DayPeriod.EVENING);
+        // 20:00 to 21:00, then 23:34: not "every 20 min" at 22:52, 42 min before the next one
+        assertThat(evening.start()).isEqualTo(at(20 * 3600));
+        assertThat(evening.end()).isEqualTo(at(21 * 3600));
+        assertThat(evening.minMinutes()).isEqualTo(20);
+        assertThat(evening.maxMinutes()).isEqualTo(20);
+        // Continuous with the evening peak's departures
+        assertThat(frequencies.get(3).end()).isEqualTo(evening.start());
+        // The last one of the evening on its own, 40 min before the night's first
+        Frequency late = frequencies.get(5);
+        assertThat(late.period()).isEqualTo(DayPeriod.EVENING);
+        assertThat(late.start()).isEqualTo(at(23 * 3600 + 34 * 60));
+        assertThat(late.departures()).isEqualTo(1);
+        assertThat(frequencies.getLast().period()).isEqualTo(DayPeriod.NIGHT);
     }
 
     private static Instant at(int seconds) {

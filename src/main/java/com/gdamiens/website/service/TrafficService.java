@@ -117,6 +117,11 @@ public class TrafficService {
             public Optional<Set<String>> between(String lineId, String fromId, String toId) {
                 return networkService.getLineDetail(lineId).flatMap(detail -> stopsBetween(detail, fromId, toId));
             }
+
+            @Override
+            public Optional<String> lineName(String lineId) {
+                return networkService.getLine(lineId).map(LineSummary::name);
+            }
         };
         this.traffic = new Refreshed<>("traffic", TRAFFIC_MAX_AGE, () -> tasks.run("traffic", () -> {
             Snapshot loaded = parse(disruptionsClient.getDisruptions(), stops, Instant.now());
@@ -212,16 +217,17 @@ public class TrafficService {
     }
 
     /**
-     * @return disruptions of the stop area itself (elevators, stop not served...) and active disruptions of its main
-     *         lines (metro, RER, Transilien, tram). Bus line disruptions are left out: most of them are about other stops.
+     * @return disruptions of the stop area itself (elevators, stop not served...) and active disruptions of its lines:
+     *         every one of its main lines' (metro, RER, Transilien, tram), the other lines' but their information (a bus
+     *         marked disrupted on the map is so on its stops' pages: the 140 at Gramme)
      */
     public List<Disruption> getStopDisruptions(StopAreaDetail stopArea) {
         Snapshot current = traffic.get();
         Set<Disruption> disruptions = new LinkedHashSet<>(current.forStopArea(stopArea.id()));
         disruptions.addAll(elevators.get().getOrDefault(stopArea.id(), List.of()));
-        stopArea.lines().stream()
-            .filter(line -> MAIN_MODES.contains(line.mode()))
-            .forEach(line -> current.forLine(line.id()).stream().filter(Disruption::active).forEach(disruptions::add));
+        stopArea.lines().forEach(line -> current.forLine(line.id()).stream()
+            .filter(disruption -> disruption.active() && (MAIN_MODES.contains(line.mode()) || disruption.severity() != Severity.INFO))
+            .forEach(disruptions::add));
         return distinct(disruptions.stream().sorted(DISRUPTION_ORDER).toList());
     }
 
@@ -268,9 +274,15 @@ public class TrafficService {
 
         /**
          * Stop areas of the line strictly between two of its stop areas on a branch that has both (that stop area
-         * alone when they are the same); empty when the line has no branch with both
+         * alone when they are the same), and either of them where every such branch ends; empty when the line has no
+         * branch with both
          */
         Optional<Set<String>> between(String lineId, String fromId, String toId);
+
+        /** The line's short name ({@code 340}, {@code D}), empty when unknown */
+        default Optional<String> lineName(String lineId) {
+            return Optional.empty();
+        }
     }
 
     /** See {@link StopLookup#between} */
@@ -282,6 +294,9 @@ public class TrafficService {
             return Optional.of(Set.of(fromId));
         }
         Set<String> between = new HashSet<>();
+        // Ends of the section at a terminus of a branch holding it, and those served beyond it on another
+        Set<String> termini = new HashSet<>();
+        Set<String> served = new HashSet<>();
         boolean found = false;
         for (LineDirection direction : detail.directions()) {
             for (LineBranch branch : direction.branches()) {
@@ -291,9 +306,15 @@ public class TrafficService {
                 if (from >= 0 && to >= 0) {
                     found = true;
                     between.addAll(ids.subList(Math.min(from, to) + 1, Math.max(from, to)));
+                    for (String end : List.of(fromId, toId)) {
+                        int at = ids.indexOf(end);
+                        (at == 0 || at == ids.size() - 1 ? termini : served).add(end);
+                    }
                 }
             }
         }
+        // An end of the section where the line ends: no train gets there either (Creil, the RER D cut from Stade de France)
+        termini.stream().filter(end -> !served.contains(end)).forEach(between::add);
         return found ? Optional.of(between) : Optional.empty();
     }
 
@@ -369,7 +390,19 @@ public class TrafficService {
                 .filter(Objects::nonNull)
                 .distinct()
                 .forEach(stopAreaId -> stopDisruptions.computeIfAbsent(stopAreaId, k -> new ArrayList<>()).add(disruption));
-            lineQuaysByDisruption.getOrDefault(id, Map.of()).forEach((lineId, quayIds) -> {
+            // IDFM cites a line's stops not served under every line serving them: "Bus 340 : Travaux - Arrêt(s) non
+            // desservi(s)" under the 140 too, at the stops they share. When the title names some of the lines, the others'
+            // pages and stops are left out of it
+            Map<String, Set<String>> lineQuays = lineQuaysByDisruption.getOrDefault(id, Map.of());
+            Set<String> named = disruption.lineIds().isEmpty() && lineQuays.size() > 1
+                ? lineQuays.keySet().stream()
+                    .filter(lineId -> stops.lineName(lineId).filter(name -> namesLine(disruption.title(), name)).isPresent())
+                    .collect(Collectors.toSet())
+                : Set.of();
+            lineQuays.forEach((lineId, quayIds) -> {
+                if (!named.isEmpty() && !named.contains(lineId)) {
+                    return;
+                }
                 if (!disruption.lineIds().contains(lineId)) {
                     lineStopDisruptions.computeIfAbsent(lineId, k -> new ArrayList<>()).add(disruption);
                 }
@@ -383,6 +416,16 @@ public class TrafficService {
                         .forEach(stopAreaId -> closedStops.computeIfAbsent(lineId, k -> new HashSet<>()).add(stopAreaId));
                 }
             });
+            // A section said cut by the title of a disruption IDFM only rates PERTURBEE (the RER D "Stade de France <>
+            // Creil interrompu" on 5 December 2026): its stops are closed as a blocking one's, cited or not
+            if (disruption.active() && disruption.severity() == Severity.DISRUPTED && saysInterrupted(disruption.title())) {
+                for (String lineId : disruption.lineIds()) {
+                    Set<String> within = within(disruption, lineId, stops);
+                    if (within != null) {
+                        closedStops.computeIfAbsent(lineId, k -> new HashSet<>()).addAll(within);
+                    }
+                }
+            }
         }
         return new Snapshot(lineDisruptions, stopDisruptions, lineStopDisruptions, closedStops, count);
     }
@@ -425,7 +468,10 @@ public class TrafficService {
         }
 
         String cause = StringUtils.trimToNull(node.path("cause").asString(null));
-        Severity severity = switch (node.path("severity").asString("")) {
+        String title = StringUtils.trimToNull(node.path("title").asString(null));
+        // IDFM's own level, but a line's usual end of service is no disruption (the T14's "Trafic interrompu sur toute
+        // la ligne jusqu'à 23h00 (fin de service)", BLOQUANTE at 22:50)
+        Severity severity = isEndOfService(title) ? Severity.INFO : switch (node.path("severity").asString("")) {
             case "BLOQUANTE" -> Severity.BLOCKING;
             case "PERTURBEE" -> Severity.DISRUPTED;
             default -> Severity.INFO;
@@ -446,12 +492,48 @@ public class TrafficService {
             .toList();
         Set<String> allLineIds = new LinkedHashSet<>(lineIds);
         sections.forEach(section -> allLineIds.add(section.lineId()));
-        String title = StringUtils.trimToNull(node.path("title").asString(null));
 
         return new Disruption(node.path("id").asString(""), severity, "TRAVAUX".equals(cause) ? Category.WORKS : Category.TRAFFIC,
             title != null ? title : StringUtils.trimToNull(node.path("shortMessage").asString(null)),
             toPlainText(node.path("message").asString(null)), cause, start, end, active,
             ParisTime.parseNavitia(node.path("lastUpdate").asString(null)), List.copyOf(allLineIds), sections);
+    }
+
+    /**
+     * A title saying the line's service ends ("fin de service"), not that it ends early ("fin de service anticipée",
+     * "avancée"): the message only tells when the last trains run. The title only: a message's details often say how
+     * long a real disruption lasts ("jusqu'à la fin de service").
+     */
+    static boolean isEndOfService(String title) {
+        if (title == null) {
+            return false;
+        }
+        String text = SearchService.normalize(title);
+        return text.contains("fin de service") && !text.contains("anticip") && !text.contains("avanc");
+    }
+
+    /**
+     * The title names the line ([name], its short name): a word of it, after a mode's word for a name of one
+     * character ("Bus 340 :", "RER D :", "Ligne 394 -", not the "a" of "à")
+     */
+    static boolean namesLine(String title, String name) {
+        if (title == null || StringUtils.isBlank(name)) {
+            return false;
+        }
+        List<String> words = List.of(SearchService.normalize(title).split("[^a-z0-9]+"));
+        String wanted = SearchService.normalize(name).replaceAll("[^a-z0-9]+", "");
+        for (int i = 0; i < words.size(); i++) {
+            if (words.get(i).equals(wanted)
+                && (wanted.length() > 1 || i > 0 && Set.of("rer", "ligne", "metro", "bus", "tram", "train").contains(words.get(i - 1)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A title saying the traffic is interrupted ("interrompu", "interruption"), on its sections when it has some */
+    static boolean saysInterrupted(String title) {
+        return title != null && SearchService.normalize(title).contains("interr");
     }
 
     /** Elevators out of order, per stop area ({@code zdcid} 71426 → {@code IDFM:71426}) */

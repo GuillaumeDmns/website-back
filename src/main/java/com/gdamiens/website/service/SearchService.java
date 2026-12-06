@@ -255,10 +255,18 @@ public class SearchService {
         return merged;
     }
 
-    /** Every word typed starts a word of the place's name (its town in brackets aside) */
+    /**
+     * Every word typed starts a word of the place's name (its town in brackets aside); for a stop area, its small words
+     * and the kind of stop aside ("gare de Becon" is the stop area Bécon les Bruyères)
+     */
     static boolean namedAfter(String normalized, PlaceResult place) {
         List<String> words = List.of(normalize(place.name().replaceAll("\\s*\\([^)]*\\)$", "")).split("[ '-]+"));
-        return Arrays.stream(normalized.split("[ '-]+")).allMatch(typed -> words.stream().anyMatch(word -> word.startsWith(typed)));
+        List<String> typed = List.of(normalized.split("[ '-]+"));
+        if (place.type() == PlaceResult.Type.STOP_AREA) {
+            List<String> required = typed.stream().filter(word -> !StopSearch.isOptional(word)).toList();
+            typed = required.isEmpty() ? typed : required;
+        }
+        return typed.stream().allMatch(word -> words.stream().anyMatch(nameWord -> nameWord.startsWith(word)));
     }
 
     /** OpenStreetMap's tags of a kind of place asked for by its word, singular or plural; null for any other text */

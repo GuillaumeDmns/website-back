@@ -128,6 +128,40 @@ class VehicleServiceTest {
     }
 
     @Test
+    void completesARunWithTheStopsTheRealTimeDoesntGiveYet() {
+        // The metro 1 at its La Défense terminus: the RATP gives that stop alone. Esplanade is closed.
+        List<StopRef> stops = java.util.stream.Stream.of("D", "E", "P", "N", "C")
+            .map(id -> new StopRef(id, "Stop " + id, 48.89, 2.24)).toList();
+        LineDetail metro = new LineDetail(line("C01371", TransportMode.METRO), List.of(
+            new LineDirection(0, List.of(new LineBranch("Stop C", 10, stops, List.of()))),
+            new LineDirection(1, List.of(new LineBranch("Stop D", 10, stops.reversed(), List.of())))));
+        Map<String, String> names = Map.of("D", "La Défense", "E", "Esplanade", "P", "Pont de Neuilly", "N", "Les Sablons", "C", "Château");
+        Map<String, Duration> rides = Map.of("D>E", Duration.ofSeconds(90), "E>P", Duration.ofSeconds(80), "P>N", Duration.ofSeconds(70));
+        Instant at = Instant.parse("2026-12-05T17:05:00Z");
+        List<VehicleCall> next = List.of(new VehicleCall("D", "La Défense", at, at.plusSeconds(60), null, null));
+
+        List<VehicleCall> completed = VehicleService.completed(next, metro, null, "C", null, rides, Set.of("E"), names);
+
+        // From its departure, ride after ride, Esplanade skipped; none past the ride the schedule doesn't know (N > C)
+        assertThat(completed).extracting(VehicleCall::stopId).containsExactly("D", "P", "N");
+        assertThat(completed.get(1).expectedAt()).isEqualTo(at.plusSeconds(60 + 90 + 80));
+        assertThat(completed.get(1).stopName()).isEqualTo("Pont de Neuilly");
+        assertThat(completed.get(1).estimated()).isTrue();
+        assertThat(completed.getFirst().estimated()).isNull();
+        // The other way's branch is the one serving its calls then its destination
+        assertThat(VehicleService.completed(List.of(new VehicleCall("P", "Pont de Neuilly", at, null, null, null)), metro, null, "D", null,
+            Map.of("P>E", Duration.ofSeconds(80), "E>D", Duration.ofSeconds(90)), Set.of(), names))
+            .extracting(VehicleCall::stopId).containsExactly("P", "E", "D");
+        // At its destination already, or given whole: as it is
+        assertThat(VehicleService.completed(next, metro, null, "D", null, rides, Set.of(), names)).isEqualTo(next);
+        assertThat(VehicleService.completed(List.of(), metro, null, "C", null, rides, Set.of(), names)).isEmpty();
+        // A vehicle followed stop by stop: its destination by name, else nothing added
+        assertThat(VehicleService.completed(next, metro, null, null, "Stop N", rides, Set.of(), names))
+            .extracting(VehicleCall::stopId).containsExactly("D", "E", "P", "N");
+        assertThat(VehicleService.completed(next, metro, null, null, "Nowhere", rides, Set.of(), names)).isEqualTo(next);
+    }
+
+    @Test
     void aTrainComesFromTheBranchOfItsScheduledTrip() {
         // Two trains reach M at the same time, one from each branch: the train number tells this one comes from N
         trip("T-W", "123999", W1, -6, W2, -2, M, 2, A, 5, P, 9);

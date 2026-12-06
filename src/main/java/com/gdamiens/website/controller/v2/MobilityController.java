@@ -290,7 +290,7 @@ public class MobilityController {
     @Operation(summary = "Vehicles of a line between two stops of its branches (directions/branches of GET /lines/{id}), from real time", security = @SecurityRequirement(name = "Auth. Token"))
     public List<Vehicle> getLineVehicles(@Parameter(example = "C01371") @PathVariable String lineId) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
-        return vehicleService.getVehicles(lineId);
+        return vehicleService.getVehiclesWithStops(lineId);
     }
 
     @GetMapping("/lines/{lineId}/run")
@@ -378,7 +378,7 @@ public class MobilityController {
 
     /** [date], else the service day running now in Paris (the day before until 3:00, its last trips may still run) */
     private static LocalDate serviceDay(LocalDate date) {
-        return date == null ? LocalDate.ofInstant(Instant.now().minus(Duration.ofHours(3)), ParisTime.ZONE) : date;
+        return date == null ? ParisTime.serviceDayAt(Instant.now()) : date;
     }
 
     private static void checkPosition(double lat, double lon) {

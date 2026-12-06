@@ -38,7 +38,7 @@ public class TimetableService {
 
     private final NetworkRepository networkRepository;
 
-    private final TtlCache<Key, Optional<Timetable>> cache = new TtlCache<>(Duration.ofHours(6), 2000);
+    private final TtlCache<Key, Optional<KeyedTimetable>> cache = new TtlCache<>(Duration.ofHours(6), 2000);
 
     /** A new GTFS replaced the previous one */
     @EventListener(GtfsImportedEvent.class)
@@ -55,13 +55,27 @@ public class TimetableService {
     }
 
     /**
+     * A timetable and the key of each of its directions, the same from one day to the next: the index of the line's
+     * direction, else 100 + the GTFS direction id
+     */
+    public record KeyedTimetable(Timetable timetable, List<Integer> directionKeys) {
+    }
+
+    /**
      * @return empty when the stop area or the line is unknown
      */
     public Optional<Timetable> getTimetable(String stopAreaId, String lineId, LocalDate date) {
+        return getKeyedTimetable(stopAreaId, lineId, date).map(KeyedTimetable::timetable);
+    }
+
+    /**
+     * {@link #getTimetable} with the key of each direction, to tell the same direction on two days
+     */
+    public Optional<KeyedTimetable> getKeyedTimetable(String stopAreaId, String lineId, LocalDate date) {
         return cache.get(new Key(stopAreaId, lineId, date), this::load);
     }
 
-    private Optional<Timetable> load(Key key) {
+    private Optional<KeyedTimetable> load(Key key) {
         Optional<StopAreaSummary> stop = networkService.getStopAreaSummary(key.stopAreaId());
         Optional<LineSummary> line = networkService.getLine(key.lineId());
         if (stop.isEmpty() || line.isEmpty()) {
@@ -89,7 +103,7 @@ public class TimetableService {
                     DepartureService.isMission(row.headsign()) ? row.headsign() : null))
                 .toList()))
             .toList();
-        return Optional.of(new Timetable(stop.get(), line.get(), key.date(), directions));
+        return Optional.of(new KeyedTimetable(new Timetable(stop.get(), line.get(), key.date(), directions), List.copyOf(byDirection.keySet())));
     }
 
     /** Index of the line's direction serving each stop after this one */

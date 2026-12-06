@@ -168,6 +168,15 @@ class SearchServiceTest {
         // Each word typed starts a word of the name, accents aside, the town aside
         assertThat(SearchService.namedAfter("theatre chat", chatelet)).isTrue();
         assertThat(SearchService.namedAfter("paris", fnac)).isFalse();
+
+        // "gare de Becon": the stop area Bécon les Bruyères first, before the pharmacy named after the station
+        PlaceResult becon = new PlaceResult(PlaceResult.Type.STOP_AREA, "IDFM:72124", "Bécon les Bruyères (Courbevoie)", 48.9, 2.27, List.of());
+        PlaceResult pharmacy = new PlaceResult(PlaceResult.Type.POI, "osm:N3", "Pharmacie de la Gare de Bécon (Courbevoie)", 48.9, 2.27, null);
+        PlaceResult bakery = new PlaceResult(PlaceResult.Type.POI, "osm:N4", "Boulangerie de la Gare (Courbevoie)", 48.9, 2.27, null);
+        assertThat(SearchService.merge("gare de becon", List.of(becon), List.of(pharmacy, bakery), 4)).containsExactly(becon, pharmacy, bakery);
+        // A place's own words all count
+        assertThat(SearchService.namedAfter("gare de becon", bakery)).isFalse();
+        assertThat(SearchService.namedAfter("gare", becon)).isFalse();
     }
 
     @Test
