@@ -11,6 +11,7 @@ import com.gdamiens.website.controller.object.v2.LineBranch;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LineDirection;
 import com.gdamiens.website.controller.object.v2.LineSummary;
+import com.gdamiens.website.controller.object.v2.LineTraffic;
 import com.gdamiens.website.controller.object.v2.StopAreaDetail;
 import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.model.TransportMode;
@@ -283,6 +284,21 @@ class TrafficServiceTest {
         // "Bus 38 : arrêt Châtelet non desservi" impacts a stop point listed under the bus 38, blocking and active
         assertThat(snapshot.forLineStops("C02000")).extracting(Disruption::id).containsExactly("chatelet-bus-stop-closed");
         assertThat(snapshot.closedStops()).containsExactly(Map.entry("C02000", Set.of("IDFM:70001")));
+    }
+
+    @Test
+    void aLinesTrafficCountsItsStopsNotServedButNotTheirWorks() {
+        // "Bus 38 : arrêt Châtelet non desservi" only impacts a stop point: the line is rated as its page shows it,
+        // the worst first
+        LineTraffic bus = TrafficService.trafficOf(new LineSummary("C02000", "38", "38", TransportMode.BUS, "82C8E6", "000000"), snapshot);
+        assertThat(bus.severity()).isEqualTo(Severity.BLOCKING);
+        assertThat(bus.titles()).containsExactly(
+            "Bus 38 : arrêt Châtelet non desservi", "Bus 38 : manifestation, retards", "Bus : nouveaux horaires");
+        assertThat(bus.works()).isFalse();
+        // A station of the RER A in works: its works sign, no severity
+        LineTraffic rer = TrafficService.trafficOf(RER_A.line(), snapshot);
+        assertThat(rer.severity()).isNull();
+        assertThat(rer.works()).isTrue();
     }
 
     @Test
