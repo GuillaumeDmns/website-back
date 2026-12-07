@@ -384,8 +384,13 @@ public class SearchService {
         double areaLat = Math.round(lat * 500) / 500.0;
         double areaLon = Math.round(lon * 500) / 500.0;
         try {
-            return photonCache.get("closest|" + String.join(",", tags) + "|" + limit + "|" + areaLat + "|" + areaLon,
+            List<PlaceResult> around = photonCache.get("closest|" + String.join(",", tags) + "|" + limit + "|" + areaLat + "|" + areaLon,
                 k -> toOsmPlaces(photonClient.closest(tags, areaLat, areaLon, limit, CLOSEST_RADIUS_KM)));
+            // The closest first from where the caller is, as the app says how far each one is: Photon ranks them by
+            // a mix of distance and importance, from the area's middle (390, 290, 370 m read unsorted)
+            return around.stream()
+                .sorted(Comparator.comparingDouble(place -> Geo.meters(lat, lon, place.lat(), place.lon())))
+                .toList();
         } catch (RuntimeException e) {
             LOGGER.warn("Photon closest {} failed: {}", tags, failure(e));
             return null;
