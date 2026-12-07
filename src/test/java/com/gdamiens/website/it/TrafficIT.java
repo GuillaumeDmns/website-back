@@ -27,7 +27,9 @@ class TrafficIT extends IntegrationTest {
             .containsExactly("1", "A", "38");
         assertThat(traffic.path(0).path("severity").asString()).isEqualTo("BLOCKING");
         assertThat(traffic.path(0).path("titles").values().stream().map(JsonNode::asString)).containsExactly("Métro 1 : trafic interrompu");
-        assertThat(traffic.path(2).path("severity").asString()).isEqualTo("DISRUPTED");
+        // The bus late, and its stop at Châtelet not served: rated as its own page shows it, the worst first
+        assertThat(traffic.path(2).path("severity").asString()).isEqualTo("BLOCKING");
+        assertThat(traffic.path(2).path("titles").path(0).asString()).isEqualTo("Bus 38 : arrêt Châtelet non desservi");
         // Works at a station of the RER A, nothing else there; the metro 1 is interrupted, the bus late
         assertThat(traffic.values().stream().map(line -> line.path("works").asBoolean())).containsExactly(false, true, false);
         assertThat(traffic.path(1).path("severity").isNull()).isTrue();

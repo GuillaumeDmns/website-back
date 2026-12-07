@@ -155,18 +155,29 @@ public class TrafficService {
     private List<LineTraffic> lineTraffic(Snapshot current) {
         Map<String, LineSummary> lines = networkService.getLines();
         return lines.values().stream()
-            .filter(line -> MAIN_MODES.contains(line.mode()) || current.lineDisruptions().containsKey(line.id()))
-            .map(line -> {
-                List<Disruption> active = current.forLine(line.id()).stream()
-                    .filter(Disruption::active)
-                    .toList();
-                Severity severity = active.stream().map(Disruption::severity).max(Comparator.naturalOrder()).orElse(null);
-                return new LineTraffic(line, severity, active.stream().map(Disruption::title).filter(Objects::nonNull).distinct().toList(),
-                    hasWorksOnly(active, current.forLineStops(line.id())));
-            })
+            .filter(line -> MAIN_MODES.contains(line.mode()) || current.lineDisruptions().containsKey(line.id())
+                || current.lineStopDisruptions().containsKey(line.id()))
+            .map(line -> trafficOf(line, current))
             .filter(traffic -> MAIN_MODES.contains(traffic.line().mode()) || traffic.severity() != null)
             .sorted(Comparator.comparing(LineTraffic::line, NetworkService.LINE_ORDER))
             .toList();
+    }
+
+    /**
+     * The traffic of [line]: its worst active disruption, those of the line itself and those of its stops but works (a
+     * station closed for renovation is its works sign), so that the traffic page rates a line as its own page shows it
+     * ("Métro 1 : arrêt non desservi" only impacts stop points)
+     */
+    static LineTraffic trafficOf(LineSummary line, Snapshot current) {
+        List<Disruption> active = Stream.concat(current.forLine(line.id()).stream(),
+                current.forLineStops(line.id()).stream().filter(disruption -> disruption.category() != Category.WORKS))
+            .filter(Disruption::active)
+            .distinct()
+            .sorted(DISRUPTION_ORDER)
+            .toList();
+        Severity severity = active.stream().map(Disruption::severity).max(Comparator.naturalOrder()).orElse(null);
+        return new LineTraffic(line, severity, active.stream().map(Disruption::title).filter(Objects::nonNull).distinct().toList(),
+            hasWorksOnly(active, current.forLineStops(line.id())));
     }
 
     /**
