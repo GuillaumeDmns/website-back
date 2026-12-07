@@ -238,6 +238,18 @@ class SearchServiceTest {
     }
 
     @Test
+    void sortsTheClosestOfAKindByHowFarTheyAreFromTheCaller() {
+        when(stopSearch.search(anyString(), any(), any(), anyInt())).thenReturn(List.of());
+        when(photonClient.closest(List.of("amenity:pharmacy"), 48.86, 2.35, 4, 2.0)).thenReturn(Fixtures.json("photon/closest.json"));
+
+        // Photon gives Lafayette first; the caller stands by the Rivoli one
+        SearchResult result = searchService.search("pharmacie", 4, 48.8591, 2.3500);
+
+        assertThat(result.places()).extracting(PlaceResult::name)
+            .containsExactly("Pharmacie Rivoli - Saint Jacques (Paris 4e)", "Pharmacie Lafayette des Halles (Paris 1er)");
+    }
+
+    @Test
     void logsWhatFailedWithoutWhatWasTypedNorWhere() {
         // A RestTemplate failure's message quotes the address called: the text typed and the position
         RuntimeException noAnswer = new org.springframework.web.client.ResourceAccessException(
