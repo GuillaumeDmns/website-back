@@ -14,6 +14,7 @@ import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.model.IDFMRoute;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
+import com.gdamiens.website.repository.NetworkRepository.ConnectionRow;
 import com.gdamiens.website.repository.NetworkRepository.LinePathRow;
 import com.gdamiens.website.repository.NetworkRepository.PatternStop;
 import com.gdamiens.website.repository.NetworkRepository.QuayRow;
@@ -200,8 +201,13 @@ public class NetworkService {
                     quay.wheelchairBoarding(), quay.routeIds().stream().map(IDFMRoute::toLineId).sorted().toList()))
                 .toList();
 
-            List<Connection> connections = networkRepository.findConnections(id).stream()
-                .map(connection -> new Connection(connection.id(), connection.name(), connection.minTransferSeconds()))
+            List<ConnectionRow> connectionRows = networkRepository.findConnections(id);
+            Map<String, List<String>> connectionRoutes = connectionRows.isEmpty()
+                ? Map.of()
+                : networkRepository.findRouteIdsByStopAreas(connectionRows.stream().map(ConnectionRow::id).toList());
+            List<Connection> connections = connectionRows.stream()
+                .map(connection -> new Connection(connection.id(), connection.name(), connection.minTransferSeconds(),
+                    toLineSummaries(connectionRoutes.getOrDefault(connection.id(), List.of()))))
                 .toList();
 
             List<Entrance> entrances = networkRepository.findEntrances(id).stream()

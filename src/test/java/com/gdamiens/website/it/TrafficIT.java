@@ -62,6 +62,8 @@ class TrafficIT extends IntegrationTest {
             "Bus 38 : manifestation, retards");
         assertThat(disruptions.values().stream().filter(disruption -> "ELEVATOR".equals(disruption.path("category").asString())))
             .hasSize(1);
+        // Each one touching it: the metro is cut from Châtelet, the bus 38's are its whole line's
+        assertThat(disruptions.values().stream().map(disruption -> disruption.path("here").asBoolean(false))).containsOnly(true);
         assertThat(user.get("/api/v2/stops/IDFM:99999/disruptions").status()).isEqualTo(404);
     }
 

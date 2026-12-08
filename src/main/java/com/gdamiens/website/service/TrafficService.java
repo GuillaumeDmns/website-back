@@ -93,6 +93,8 @@ public class TrafficService {
 
     private final NetworkService networkService;
 
+    private final StopLookup stops;
+
     private final Refreshed<Snapshot> traffic;
 
     private final Refreshed<Map<String, List<Disruption>>> elevators;
@@ -100,7 +102,7 @@ public class TrafficService {
     public TrafficService(DisruptionsClient disruptionsClient, ElevatorClient elevatorClient, NetworkService networkService,
                           NetworkRepository networkRepository, TaskJournal tasks) {
         this.networkService = networkService;
-        StopLookup stops = new StopLookup() {
+        StopLookup stops = this.stops = new StopLookup() {
             @Override
             public Map<String, String> stopAreasOfQuays(Collection<String> quayIds) {
                 return networkRepository.findStopAreasOfQuays(quayIds);
@@ -230,16 +232,47 @@ public class TrafficService {
     /**
      * @return disruptions of the stop area itself (elevators, stop not served...) and active disruptions of its lines:
      *         every one of its main lines' (metro, RER, Transilien, tram), the other lines' but their information (a bus
-     *         marked disrupted on the map is so on its stops' pages: the 140 at Gramme)
+     *         marked disrupted on the map is so on its stops' pages: the 140 at Gramme); each said {@code here} or not
+     *         ({@link #touches})
      */
     public List<Disruption> getStopDisruptions(StopAreaDetail stopArea) {
         Snapshot current = traffic.get();
-        Set<Disruption> disruptions = new LinkedHashSet<>(current.forStopArea(stopArea.id()));
-        disruptions.addAll(elevators.get().getOrDefault(stopArea.id(), List.of()));
+        Map<Disruption, Boolean> disruptions = new LinkedHashMap<>();
+        current.forStopArea(stopArea.id()).forEach(disruption -> disruptions.put(disruption, true));
+        elevators.get().getOrDefault(stopArea.id(), List.of()).forEach(disruption -> disruptions.put(disruption, true));
         stopArea.lines().forEach(line -> current.forLine(line.id()).stream()
             .filter(disruption -> disruption.active() && (MAIN_MODES.contains(line.mode()) || disruption.severity() != Severity.INFO))
-            .forEach(disruptions::add));
-        return distinct(disruptions.stream().sorted(DISRUPTION_ORDER).toList());
+            .forEach(disruption -> disruptions.merge(disruption,
+                touches(disruption, line.id(), stopArea.id(), current.citedBy(disruption.id()), stops), Boolean::logicalOr)));
+        return distinct(disruptions.entrySet().stream()
+            .map(entry -> entry.getKey().at(entry.getValue()))
+            .sorted(DISRUPTION_ORDER)
+            .toList());
+    }
+
+    /**
+     * Whether a disruption of a line touches one of its stop areas: one with sections of that line where a section ends
+     * at the stop area or holds it ({@link StopLookup#between}; a section the line's branches don't place counts, as
+     * nothing says it is elsewhere); one without, when it cites no stop ([cited]: the whole line's), since one citing
+     * the stop area is listed as its own already (works in a station: "RER E : Val de Fontenay – Travaux en gare" is
+     * not La Défense's)
+     */
+    static boolean touches(Disruption disruption, String lineId, String stopAreaId, Set<String> cited, StopLookup stops) {
+        List<Section> sections = Optional.ofNullable(disruption.sections()).orElse(List.of()).stream()
+            .filter(section -> lineId.equals(section.lineId())).toList();
+        if (sections.isEmpty()) {
+            return cited.isEmpty() || cited.contains(stopAreaId);
+        }
+        for (Section section : sections) {
+            if (stopAreaId.equals(section.fromId()) || stopAreaId.equals(section.toId())) {
+                return true;
+            }
+            Optional<Set<String>> between = stops.between(lineId, section.fromId(), section.toId());
+            if (between.isEmpty() || between.get().contains(stopAreaId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The same text often comes several times (one disruption per impact) */
@@ -387,6 +420,7 @@ public class TrafficService {
         Map<String, List<Disruption>> stopDisruptions = new HashMap<>();
         Map<String, List<Disruption>> lineStopDisruptions = new HashMap<>();
         Map<String, Set<String>> closedStops = new HashMap<>();
+        Map<String, Set<String>> citedStopAreas = new HashMap<>();
         int count = 0;
         for (JsonNode node : response.path("disruptions").values()) {
             String id = node.path("id").asString("");
@@ -396,6 +430,8 @@ public class TrafficService {
             }
             count++;
             disruption.lineIds().forEach(lineId -> lineDisruptions.computeIfAbsent(lineId, k -> new ArrayList<>()).add(disruption));
+            quaysByDisruption.getOrDefault(id, Set.of()).stream().map(quayStopAreas::get).filter(Objects::nonNull)
+                .forEach(stopAreaId -> citedStopAreas.computeIfAbsent(id, k -> new HashSet<>()).add(stopAreaId));
             quaysByDisruption.getOrDefault(id, Set.of()).stream()
                 .map(quayStopAreas::get)
                 .filter(Objects::nonNull)
@@ -438,7 +474,7 @@ public class TrafficService {
                 }
             }
         }
-        return new Snapshot(lineDisruptions, stopDisruptions, lineStopDisruptions, closedStops, count);
+        return new Snapshot(lineDisruptions, stopDisruptions, lineStopDisruptions, closedStops, citedStopAreas, count);
     }
 
     /** {@code line:IDFM:C01371} → {@code C01371} */
@@ -507,7 +543,7 @@ public class TrafficService {
         return new Disruption(node.path("id").asString(""), severity, "TRAVAUX".equals(cause) ? Category.WORKS : Category.TRAFFIC,
             title != null ? title : StringUtils.trimToNull(node.path("shortMessage").asString(null)),
             toPlainText(node.path("message").asString(null)), cause, start, end, active,
-            ParisTime.parseNavitia(node.path("lastUpdate").asString(null)), List.copyOf(allLineIds), sections);
+            ParisTime.parseNavitia(node.path("lastUpdate").asString(null)), List.copyOf(allLineIds), sections, null);
     }
 
     /**
@@ -560,7 +596,7 @@ public class TrafficService {
             Disruption disruption = new Disruption(elevator.path("liftid").asString(""), Severity.INFO, Category.ELEVATOR,
                 direction == null ? "Ascenseur hors service" : "Ascenseur hors service : " + direction,
                 clean(elevator.path("liftsituation").asString(null)), StringUtils.trimToNull(elevator.path("liftreason").asString(null)),
-                since, null, true, since, List.of(), List.of());
+                since, null, true, since, List.of(), List.of(), null);
             byStopArea.computeIfAbsent("IDFM:" + zone, k -> new ArrayList<>()).add(disruption);
         }
         return byStopArea;
@@ -628,9 +664,16 @@ public class TrafficService {
     /**
      * @param lineStopDisruptions per line, the disruptions of its stop points that are not on the line itself
      * @param closedStops         per line, the stop areas it doesn't serve now (see {@link #getClosedStops})
+     * @param citedStopAreas      per disruption, the stop areas whose quays it cites
      */
     record Snapshot(Map<String, List<Disruption>> lineDisruptions, Map<String, List<Disruption>> stopDisruptions,
-                    Map<String, List<Disruption>> lineStopDisruptions, Map<String, Set<String>> closedStops, int disruptionCount) {
+                    Map<String, List<Disruption>> lineStopDisruptions, Map<String, Set<String>> closedStops,
+                    Map<String, Set<String>> citedStopAreas, int disruptionCount) {
+
+        /** The stop areas a disruption cites at their quays, none for a line's or network's alone */
+        Set<String> citedBy(String disruptionId) {
+            return citedStopAreas.getOrDefault(disruptionId, Set.of());
+        }
 
         List<Disruption> forLine(String lineId) {
             return lineDisruptions.getOrDefault(lineId, List.of());

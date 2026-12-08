@@ -389,6 +389,45 @@ class TrafficServiceTest {
     }
 
     @Test
+    void aStopTellsWhichOfItsDisruptionsTouchIt() {
+        DisruptionsClient disruptionsClient = mock(DisruptionsClient.class);
+        when(disruptionsClient.getDisruptions()).thenReturn(Fixtures.json("prim/disruptions_bulk.json"));
+        ElevatorClient elevatorClient = mock(ElevatorClient.class);
+        when(elevatorClient.getElevators()).thenReturn(Fixtures.json("opendata/etat-des-ascenseurs.json"));
+        NetworkRepository networkRepository = mock(NetworkRepository.class);
+        when(networkRepository.findStopAreasOfQuays(any())).thenReturn(Map.of("IDFM:1003", "IDFM:70001"));
+        TrafficService service = new TrafficService(disruptionsClient, elevatorClient, mock(NetworkService.class), networkRepository,
+            new TaskJournal(java.time.Clock.systemUTC()));
+        StopAreaDetail chatelet = new StopAreaDetail("IDFM:70001", "Châtelet", 48.8584, 2.3470, (short) 0, List.of(
+            new LineSummary("C01371", "1", "Métro 1", TransportMode.METRO, "FFCD00", "000000"),
+            new LineSummary("C02000", "38", "38", TransportMode.BUS, "0055C8", "FFFFFF")), List.of(), List.of(), List.of());
+
+        // Its elevator, its bus stop closed, the metro cut from there, the bus 38's whole line: all of them here
+        assertThat(service.getStopDisruptions(chatelet)).isNotEmpty().allSatisfy(disruption -> assertThat(disruption.here()).isTrue());
+        // Elsewhere, nothing is said
+        assertThat(service.getLineDisruptions("C01371")).allSatisfy(disruption -> assertThat(disruption.here()).isNull());
+    }
+
+    @Test
+    void aSectionOfTheLineTouchesTheStopsItHoldsOrEndsAt() {
+        Disruption cut = TrafficService.parse(rerACut("IDFM:70002", "IDFM:70004"), RER_A_STOPS, NOW).forLine("C01742").getFirst();
+        Disruption wholeLine = TrafficService.parse(rerACut(), RER_A_STOPS, NOW).forLine("C01742").getFirst();
+
+        // Its ends and the station between them
+        assertThat(TrafficService.touches(cut, "C01742", "IDFM:70002", Set.of(), RER_A_STOPS)).isTrue();
+        assertThat(TrafficService.touches(cut, "C01742", "IDFM:70003", Set.of(), RER_A_STOPS)).isTrue();
+        assertThat(TrafficService.touches(cut, "C01742", "IDFM:70004", Set.of(), RER_A_STOPS)).isTrue();
+        // Works at the other end of the line
+        assertThat(TrafficService.touches(cut, "C01742", "IDFM:70001", Set.of(), RER_A_STOPS)).isFalse();
+        assertThat(TrafficService.touches(cut, "C01742", "IDFM:70005", Set.of(), RER_A_STOPS)).isFalse();
+        // Without a section, the whole line, unless it cites other stops (works in a station); a section the branches don't
+        // place, as nothing says it is elsewhere
+        assertThat(TrafficService.touches(wholeLine, "C01742", "IDFM:70001", Set.of(), RER_A_STOPS)).isTrue();
+        assertThat(TrafficService.touches(wholeLine, "C01742", "IDFM:70001", Set.of("IDFM:70004"), RER_A_STOPS)).isFalse();
+        assertThat(TrafficService.touches(cut, "C01742", "IDFM:70001", Set.of(), STOPS)).isTrue();
+    }
+
+    @Test
     void withoutElevatorDataTheStopsKeepTheirTrafficAndTryAgainLater() {
         DisruptionsClient disruptionsClient = mock(DisruptionsClient.class);
         when(disruptionsClient.getDisruptions()).thenReturn(Fixtures.json("prim/disruptions_bulk.json"));
