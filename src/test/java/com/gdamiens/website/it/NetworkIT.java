@@ -145,6 +145,8 @@ class NetworkIT extends IntegrationTest {
         assertThat(stop.path("connections")).singleElement().satisfies(connection -> {
             assertThat(connection.path("id").asString()).isEqualTo("IDFM:70007");
             assertThat(connection.path("minTransferSeconds").asInt()).isEqualTo(240);
+            // What one finds there: its lines (none run at Les Halles in the tests' GTFS)
+            assertThat(connection.path("lines").isArray()).isTrue();
         });
     }
 
