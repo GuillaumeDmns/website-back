@@ -70,6 +70,37 @@ class FavoritesIT extends IntegrationTest {
     }
 
     @Test
+    void renamesAPlaceInItsPlace() {
+        Api user = newUser().api();
+        long gym = user.post("/api/v2/me/favorites", place("PLACE", "Gym")).json().path("id").asLong();
+        user.post("/api/v2/me/favorites", place("PLACE", "Bakery"));
+
+        Map<String, Object> renamed = place("PLACE", "  Climbing gym ");
+        renamed.put("lat", 48.86);
+        Api.Response updated = user.put("/api/v2/me/favorites/" + gym, renamed);
+
+        assertThat(updated.status()).isEqualTo(200);
+        assertThat(updated.json().path("id").asLong()).isEqualTo(gym);
+        assertThat(updated.json().path("lat").asDouble()).isEqualTo(48.86);
+        JsonNode favorites = user.get("/api/v2/me/favorites").json();
+        assertThat(favorites.values().stream().map(favorite -> favorite.path("label").asString()))
+            .containsExactly("Climbing gym", "Bakery");
+    }
+
+    @Test
+    void changesOnlyItsOwnersPlaces() {
+        Api owner = newUser().api();
+        long place = owner.post("/api/v2/me/favorites", place("HOME", "Home")).json().path("id").asLong();
+        long line = owner.post("/api/v2/me/favorites", Map.of("kind", "LINE", "lineId", "C01371")).json().path("id").asLong();
+
+        assertThat(newUser().api().put("/api/v2/me/favorites/" + place, place("HOME", "Mine")).status()).isEqualTo(404);
+        assertThat(owner.put("/api/v2/me/favorites/" + line, place("PLACE", "A line")).status()).isEqualTo(400);
+        assertThat(owner.put("/api/v2/me/favorites/" + place, Map.of("label", "No position")).status()).isEqualTo(400);
+        assertThat(owner.put("/api/v2/me/favorites/" + place, place("HOME", " ")).status()).isEqualTo(400);
+        assertThat(owner.get("/api/v2/me/favorites").json().get(0).path("label").asString()).isEqualTo("Home");
+    }
+
+    @Test
     void onlyItsOwnerDeletesAFavorite() {
         Api owner = newUser().api();
         long id = owner.post("/api/v2/me/favorites", Map.of("kind", "LINE", "lineId", "C01371")).json().path("id").asLong();

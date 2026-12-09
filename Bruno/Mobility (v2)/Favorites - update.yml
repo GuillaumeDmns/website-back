@@ -1,0 +1,29 @@
+info:
+  name: "Favorites - update"
+  type: http
+  seq: 11
+
+http:
+  method: PUT
+  url: "{{baseUrl}}/api/v2/me/favorites/{{favoriteId}}"
+  body:
+    type: json
+    data: |-
+      {
+        "label": "Salle d'escalade",
+        "lat": 48.8584,
+        "lon": 2.2945
+      }
+  auth: inherit
+
+docs:
+  content: |-
+    Renomme ou déplace un lieu enregistré (`HOME`, `WORK` ou `PLACE`) : `label`, `lat`, `lon`, `stopAreaId` optionnel, vérifiés comme à l'ajout. Le favori garde son id, donc sa place dans la liste (200). 400 pour un arrêt ou une ligne, ou si le label / la position manquent ; 404 s'il n'existe pas ou appartient à quelqu'un d'autre. `favoriteId` est renseigné par « Favorites - list ».
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
