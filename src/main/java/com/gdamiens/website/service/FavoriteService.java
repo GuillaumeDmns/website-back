@@ -91,6 +91,26 @@ public class FavoriteService {
     }
 
     /**
+     * Renames or moves a saved place (home, work or another place): its label, position and stop area, checked as when
+     * it was added. It keeps its id, so its place among the favorites. Stops and lines have nothing to change.
+     *
+     * @throws CustomException 404 if the favorite does not exist or belongs to someone else, 400 for a stop or a line
+     */
+    @Transactional
+    public FavoriteDto update(String login, Long id, FavoriteRequest request) {
+        Favorite favorite = favoriteRepository.findByIdAndUserId(id, user(login).getId())
+            .orElseThrow(() -> new CustomException("Favorite not found", HttpStatus.NOT_FOUND));
+        if (favorite.getKind() == Kind.STOP || favorite.getKind() == Kind.LINE) {
+            throw new CustomException("Only a saved place can be changed", HttpStatus.BAD_REQUEST);
+        }
+        if (request == null) {
+            throw new CustomException("A label and a position are required", HttpStatus.BAD_REQUEST);
+        }
+        fillPlace(favorite, request);
+        return toDto(favoriteRepository.save(favorite));
+    }
+
+    /**
      * @throws CustomException 404 if the favorite does not exist or belongs to someone else
      */
     @Transactional

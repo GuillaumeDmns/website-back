@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -42,6 +43,13 @@ public class FavoriteController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public ResponseEntity<FavoriteDto> add(Principal principal, @RequestBody FavoriteRequest request) {
         return new ResponseEntity<>(favoriteService.add(principal.getName(), request), HttpStatus.CREATED);
+    }
+
+    @PutMapping("/{id}")
+    @Operation(summary = "Rename or move a saved place (home, work, place): label, lat, lon, optional stopAreaId; it keeps its id",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public FavoriteDto update(Principal principal, @PathVariable Long id, @RequestBody FavoriteRequest request) {
+        return favoriteService.update(principal.getName(), id, request);
     }
 
     @DeleteMapping("/{id}")
