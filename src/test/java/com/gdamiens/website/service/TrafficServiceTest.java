@@ -81,6 +81,11 @@ class TrafficServiceTest {
         public Optional<Set<String>> between(String lineId, String fromId, String toId) {
             return TrafficService.stopsBetween(RER_A, fromId, toId);
         }
+
+        @Override
+        public Optional<Set<String>> betweenNamed(String lineId, String fromName, String toName) {
+            return TrafficService.stopsBetweenNamed(RER_A, fromName, toName);
+        }
     };
 
     /** A blocking disruption of the RER A citing its 5 stations, cut [from] → [to] (none: no section) */
@@ -207,6 +212,45 @@ class TrafficServiceTest {
         // A section the branches can't place: every station cited, as without sections
         assertThat(TrafficService.parse(rerACut("IDFM:70002", "IDFM:79999"), RER_A_STOPS, NOW).closedStops().get("C01742")).hasSize(5);
         assertThat(TrafficService.parse(rerACut(), RER_A_STOPS, NOW).closedStops().get("C01742")).hasSize(5);
+    }
+
+    @Test
+    void aDisruptionPublishedAgainWithoutItsSectionsOnlyClosesThoseOfItsTwin() {
+        // The line L on 7 December 2026, cut between Saint-Lazare and Bécon: one copy with the section, citing nothing,
+        // another one with the same words, no section, citing every station of the branches only disrupted
+        String json = """
+            {"disruptions":[
+              {"id":"with-section","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"PERTURBATION",
+               "severity":"BLOQUANTE","title":"RER A : S2 <-> S4 trafic interrompu","message":"Interrompu entre S2 et S4",
+               "impactedSections":[{"lineId":"line:IDFM:C01742","from":{"type":"stop_area","id":"stop_area:IDFM:70002"},
+                                    "to":{"type":"stop_area","id":"stop_area:IDFM:70004"}}]},
+              {"id":"citing","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"PERTURBATION",
+               "severity":"BLOQUANTE","title":"RER A : S2 <-> S4 trafic interrompu","message":"Interrompu entre S2 et S4"}],
+             "lines":[{"id":"line:IDFM:C01742","impactedObjects":[
+               {"type":"line","id":"line:IDFM:C01742","disruptionIds":["with-section"]},
+               {"type":"stop_point","id":"stop_point:IDFM:monomodalStopPlace:43001","disruptionIds":["citing"]},
+               {"type":"stop_point","id":"stop_point:IDFM:monomodalStopPlace:43003","disruptionIds":["citing"]},
+               {"type":"stop_point","id":"stop_point:IDFM:monomodalStopPlace:43005","disruptionIds":["citing"]}]}]}""";
+
+        assertThat(TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), RER_A_STOPS, NOW).closedStops())
+            .containsExactly(Map.entry("C01742", Set.of("IDFM:70003")));
+    }
+
+    @Test
+    void placesASectionByItsStationsNamesWhenTheirStopAreasAreNotOnTheLine() {
+        String json = """
+            {"disruptions":[{"id":"cut","applicationPeriods":[{"begin":"20200101T000000","end":"20991231T235959"}],"cause":"PERTURBATION",
+               "severity":"BLOQUANTE","title":"RER A : trafic interrompu","message":"Interrompu",
+               "impactedSections":[{"lineId":"line:IDFM:C01742","from":{"type":"stop_area","id":"stop_area:IDFM:479002","name":"S2"},
+                                    "to":{"type":"stop_area","id":"stop_area:IDFM:479004","name":"s4"}}]}],
+             "lines":[{"id":"line:IDFM:C01742","impactedObjects":[
+               {"type":"line","id":"line:IDFM:C01742","disruptionIds":["cut"]},
+               {"type":"stop_point","id":"stop_point:IDFM:monomodalStopPlace:43001","disruptionIds":["cut"]},
+               {"type":"stop_point","id":"stop_point:IDFM:monomodalStopPlace:43003","disruptionIds":["cut"]},
+               {"type":"stop_point","id":"stop_point:IDFM:monomodalStopPlace:43005","disruptionIds":["cut"]}]}]}""";
+
+        assertThat(TrafficService.parse(tools.jackson.databind.json.JsonMapper.builder().build().readTree(json), RER_A_STOPS, NOW).closedStops())
+            .containsExactly(Map.entry("C01742", Set.of("IDFM:70003")));
     }
 
     @Test
