@@ -4,11 +4,13 @@ import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.client.PrimCircuitBreaker;
 import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.model.GtfsImport;
+import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.AdminStatsRepository;
 import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.AdminStatsService;
 import com.gdamiens.website.service.GtfsImportService;
+import com.gdamiens.website.service.RailTraceService;
 import com.gdamiens.website.usage.TelemetryRecorder;
 import com.gdamiens.website.utils.ParisTime;
 import org.slf4j.Logger;
@@ -42,14 +44,15 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
  * What needs an admin's look, worked out every minute from the state of the service (the thresholds website-admin
- * showed): GTFS, PRIM circuits and quotas, sites and certificates, disk and memory, security, failing tasks, errors
- * logged. An alert present at two checks in a row is raised (pushed to ntfy when {@code application.alerts.ntfy-url}
+ * showed): GTFS and IDFM's rail traces, PRIM circuits and quotas, sites and certificates, disk and memory, security,
+ * failing tasks, errors logged. An alert present at two checks in a row is raised (pushed to ntfy when {@code application.alerts.ntfy-url}
  * is set), and resolved once absent at two checks in a row: a single missed check notifies nobody. The raised alerts
  * and the last {@link #HISTORY} events live in memory.
  */
@@ -104,6 +107,7 @@ public class Alerts {
 
     static final Map<String, String> TASK_LABELS = Map.ofEntries(
         Map.entry("gtfs-watch", "la surveillance du GTFS"),
+        Map.entry(RailTraceService.TASK, "l'import des tracés IDFM"),
         Map.entry("vehicles-network", "les véhicules du réseau"),
         Map.entry("traffic", "l'info trafic"),
         Map.entry("elevators", "les ascenseurs"),
@@ -189,6 +193,8 @@ public class Alerts {
 
     private final TelemetryRecorder telemetry;
 
+    private final RailTraceService railTraceService;
+
     private final Map<ApiQuota.Api, Deque<Sample>> samples = new HashMap<>();
 
     private List<Forecast> forecasts = List.of();
@@ -221,7 +227,8 @@ public class Alerts {
     public Alerts(GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, PrimCircuitBreaker circuitBreaker,
                   ApiQuota apiQuota, AdminStatsService adminStatsService, AdminStatsRepository adminStatsRepository, TaskJournal taskJournal,
                   LogJournal logJournal, ApplicationProperties properties, Clock clock, NamedParameterJdbcTemplate jdbc,
-                  TelemetryRecorder telemetry) {
+                  TelemetryRecorder telemetry, RailTraceService railTraceService) {
+        this.railTraceService = railTraceService;
         this.gtfsImportRepository = gtfsImportRepository;
         this.gtfsImportService = gtfsImportService;
         this.circuitBreaker = circuitBreaker;
@@ -444,6 +451,7 @@ public class Alerts {
     private List<Found> find(Instant now) {
         List<Found> found = new ArrayList<>();
         gtfs(now, found);
+        railTraces(found);
         prim(found);
         forecast(now, found);
         sites(now, found);
@@ -480,6 +488,31 @@ public class Alerts {
         if (published != null && imported != null && published.isAfter(imported) && published.isBefore(now.minus(Duration.ofHours(2)))) {
             found.add(new Found("gtfs-not-imported", "gtfs", "warn", "Une version du GTFS publiée depuis plus de 2 h n'est pas importée"));
         }
+    }
+
+    /** The train lines the map draws without a part of their way: IDFM's traces lack it (one alert per line) */
+    private void railTraces(List<Found> found) {
+        try {
+            for (RailTraceService.Gap gap : railTraceService.gaps()) {
+                found.add(new Found("rail-trace:" + gap.line().id(), "gtfs", "warn", railTraceText(gap)));
+            }
+        } catch (RuntimeException e) {
+            // No GTFS yet, or the database out of reach: the other alerts say it
+        }
+    }
+
+    /** {@code Tracés IDFM : le RER E passe à 4,2 km de Vaires - Torcy, que la carte ne relie pas} */
+    static String railTraceText(RailTraceService.Gap gap) {
+        boolean rer = gap.line().mode() == TransportMode.RER;
+        String line = (rer ? "le RER " : "la ligne ") + gap.line().name();
+        if (gap.meters() == null) {
+            return "Tracés IDFM : " + line + " n'y est pas, la carte " + (rer ? "le" : "la") + " dessine d'après le GTFS";
+        }
+        int others = gap.stops().size() - 1;
+        String distance = gap.meters() < 1000 ? gap.meters() + " m" : String.format(Locale.FRANCE, "%.1f km", gap.meters() / 1000.0);
+        return "Tracés IDFM : " + line + " passe à " + distance + " de " + gap.stops().getFirst()
+            + (others == 0 ? "" : others == 1 ? " (et 1 autre arrêt)" : " (et " + others + " autres arrêts)")
+            + ", que la carte ne relie pas";
     }
 
     private void prim(List<Found> found) {

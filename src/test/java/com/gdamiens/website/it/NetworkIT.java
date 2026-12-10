@@ -66,15 +66,25 @@ class NetworkIT extends IntegrationTest {
         // Metro first, no bus (nor the RER A's replacement buses, which wear its badge)
         assertThat(lines.values().stream().map(entry -> entry.path("line").path("name").asString())).containsExactly("1", "A");
         assertThat(lines.path(1).path("line").path("mode").asString()).isEqualTo("RER");
-        // Each way and every branch drawn once: the trunk with the longer branch, then what the other adds (from
-        // Vincennes only), then the bits of the express trains' path off the others' (the fixture's bends between stops)
-        JsonNode rerA = lines.path(1).path("paths");
-        assertThat(ends(rerA.path(0))).containsExactlyInAnyOrder(MiniGtfs.CHATELET, MiniGtfs.FONTENAY);
-        assertThat(rerA.values().stream().map(NetworkIT::ends).filter(ends -> ends.contains(MiniGtfs.JOINVILLE)))
-            .containsExactly(List.of(MiniGtfs.VINCENNES, MiniGtfs.JOINVILLE));
-        assertThat(rerA.values().stream().map(NetworkIT::ends).filter(ends -> ends.contains(MiniGtfs.CHATELET))).hasSize(1);
-        // The metro's two ways: one path
-        assertThat(lines.path(0).path("paths").size()).isEqualTo(1);
+        // From IDFM's traces (MiniTraces): the stretch both lines run on once each, side by side (the metro on the left of
+        // its way), turned away from the middle of Paris; each way and every branch drawn once, joined where they meet,
+        // the express trains' bends left out, nothing of the section not open yet beyond Fontenay
+        assertThat(paths(lines.path(0))).containsExactly("IDFM:70001 > IDFM:70003 at -0.5");
+        assertThat(paths(lines.path(1))).containsExactlyInAnyOrder(
+            "IDFM:70001 > IDFM:70003 at 0.5",
+            "IDFM:70003 > IDFM:70004 at 0.0",
+            "IDFM:70004 > IDFM:70005 at 0.0",
+            "IDFM:70004 > IDFM:70006 at 0.0");
+    }
+
+    /** A line's paths as the stop areas they run between, and their offsets */
+    static List<String> paths(JsonNode line) {
+        List<String> paths = new java.util.ArrayList<>();
+        for (int i = 0; i < line.path("paths").size(); i++) {
+            List<String> ends = ends(line.path("paths").path(i));
+            paths.add(ends.getFirst() + " > " + ends.getLast() + " at " + line.path("offsets").path(i).asDouble());
+        }
+        return paths;
     }
 
     @Test

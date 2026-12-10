@@ -10,7 +10,7 @@ http:
 
 docs:
   content: |-
-    Tracés de toutes les lignes de métro, RER, train, tram et téléphérique (le réseau que la carte d'accueil dessine sous ses arrêts), chacun sans ce qu'un autre dessine déjà (les deux sens, les services partiels, le tronc commun des branches). Calculés à l'import du GTFS (`gtfs.line_paths`).
+    Tracés de toutes les lignes de métro, RER, train, tram et téléphérique (le réseau que la carte d'accueil dessine sous ses arrêts), chacun une seule fois quels que soient les sens et les branches qui y passent : ceux du jeu IDFM « Tracés du réseau ferré » quand ils conviennent, sinon les formes GTFS fusionnées. `offsets` : pour chaque tracé, son décalage en largeurs de ligne à droite de son sens (les lignes qui partagent un tronçon côte à côte, 0 sinon). Calculés à l'import du GTFS et à chaque import des tracés IDFM (`gtfs.line_paths`).
   type: text/markdown
 
 settings:

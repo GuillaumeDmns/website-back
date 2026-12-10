@@ -226,7 +226,7 @@ class AdminStatsIT extends IntegrationTest {
             assertThat(user.get(path).status()).as(path).isEqualTo(403);
         }
         for (String path : List.of("/api/admin/actions/traffic", "/api/admin/actions/elevators", "/api/admin/actions/search-index",
-            "/api/admin/actions/prim-circuits", "/api/admin/actions/sessions-cleanup")) {
+            "/api/admin/actions/prim-circuits", "/api/admin/actions/sessions-cleanup", "/api/admin/actions/rail-traces")) {
             assertThat(user.post(path).status()).as(path).isEqualTo(403);
         }
     }

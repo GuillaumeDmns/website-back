@@ -83,6 +83,12 @@ public class NetworkService {
         stationsCache.invalidateAll();
     }
 
+    /** New rail traces: the metro, RER, train, tram and cable car lines were drawn again */
+    @EventListener(GuidedPathsBuiltEvent.class)
+    public void onGuidedPathsBuilt() {
+        guidedPathsCache.invalidateAll();
+    }
+
     public NetworkService(NetworkRepository networkRepository) {
         this.networkRepository = networkRepository;
     }
@@ -166,15 +172,18 @@ public class NetworkService {
      */
     static List<LinePaths> toLinePaths(List<LinePathRow> rows, Map<String, LineSummary> lines) {
         Map<String, List<List<double[]>>> paths = new LinkedHashMap<>();
+        Map<String, List<Double>> offsets = new HashMap<>();
         for (LinePathRow row : rows) {
             LineSummary line = lines.get(IDFMRoute.toLineId(row.routeId()));
             if (line != null && !line.replacement() && line.mode() != TransportMode.TER) {
-                paths.computeIfAbsent(line.id(), id -> new ArrayList<>()).addAll(GeoJson.lineStrings(row.geoJson()));
+                for (List<double[]> path : GeoJson.lineStrings(row.geoJson())) {
+                    paths.computeIfAbsent(line.id(), id -> new ArrayList<>()).add(path);
+                    offsets.computeIfAbsent(line.id(), id -> new ArrayList<>()).add(row.offset());
+                }
             }
         }
         return paths.entrySet().stream()
-            .filter(entry -> !entry.getValue().isEmpty())
-            .map(entry -> new LinePaths(lines.get(entry.getKey()), List.copyOf(entry.getValue())))
+            .map(entry -> new LinePaths(lines.get(entry.getKey()), List.copyOf(entry.getValue()), List.copyOf(offsets.get(entry.getKey()))))
             .sorted(Comparator.comparing(LinePaths::line, LINE_ORDER))
             .toList();
     }

@@ -14,8 +14,9 @@ SELECT DISTINCT t.route_id, st.stop_id
 FROM gtfs_new.stop_times st
 JOIN gtfs_new.trips t ON t.trip_id = st.trip_id;
 
--- Ce qu'une carte dessine de chaque ligne : ses tracés simplifiés (environ 5 m), chacun sans ce qu'un plus long dessine
--- déjà à 30 m près (les deux sens, les services partiels, le tronc commun des branches)
+-- Ce qu'une carte dessine de chaque ligne de bus : ses tracés simplifiés (environ 5 m), chacun sans ce qu'un plus long
+-- dessine déjà à 30 m près (les deux sens, les services partiels, le tronc commun des branches). Les autres lignes :
+-- gtfs/guided_paths.sql, exécuté après ce script
 INSERT INTO gtfs_new.line_paths (route_id, route_type, geom)
 SELECT r.route_id, r.route_type, p.geom
 FROM gtfs_new.routes r
@@ -23,4 +24,5 @@ CROSS JOIN LATERAL public.distinct_paths(ARRAY(
     SELECT ST_Simplify(s.geom, 0.00005)
     FROM gtfs_new.shapes s
     WHERE s.shape_id IN (SELECT t.shape_id FROM gtfs_new.trips t WHERE t.route_id = r.route_id)
-    ORDER BY ST_Length(s.geom) DESC, s.shape_id), 0.0003, 0.001) AS p(geom);
+    ORDER BY ST_Length(s.geom) DESC, s.shape_id), 0.0003, 0.001) AS p(geom)
+WHERE r.route_type = 3;

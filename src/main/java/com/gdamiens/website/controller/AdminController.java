@@ -9,6 +9,7 @@ import com.gdamiens.website.controller.object.v2.LineTraffic;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.service.NetworkVehicleFeed;
+import com.gdamiens.website.service.RailTraceService;
 import com.gdamiens.website.service.RefreshTokenService;
 import com.gdamiens.website.service.StopSearch;
 import com.gdamiens.website.service.TrafficService;
@@ -74,11 +75,14 @@ public class AdminController {
 
     private final VehiclePacing vehiclePacing;
 
+    private final RailTraceService railTraceService;
+
     public AdminController(ApiQuota apiQuota, PrimCircuitBreaker circuitBreaker, GtfsImportRepository gtfsImportRepository,
                            TrafficService trafficService, StopSearch stopSearch, RefreshTokenService refreshTokenService,
                            SecurityEvents securityEvents, TaskJournal taskJournal, LogJournal logJournal,
                            Settings settings, Alerts alerts, NetworkVehicleFeed networkVehicleFeed, VehiclePacing vehiclePacing,
-                           DailySummary dailySummary) {
+                           DailySummary dailySummary, RailTraceService railTraceService) {
+        this.railTraceService = railTraceService;
         this.networkVehicleFeed = networkVehicleFeed;
         this.vehiclePacing = vehiclePacing;
         this.settings = settings;
@@ -284,6 +288,15 @@ public class AdminController {
         security = @SecurityRequirement(name = "Auth. Token"))
     public ActionResult reloadElevators(Principal principal) {
         return run(principal, "elevators", () -> new ActionResult(trafficService.reloadElevators(), null));
+    }
+
+    @PostMapping("/actions/rail-traces")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Imports IDFM's rail traces now (open data, about 1 MB, whatever their version) and draws the metro, RER, "
+        + "train, tram and cable car lines again from them (done when IDFM publishes a new version, checked every 6 h)",
+        security = @SecurityRequirement(name = "Auth. Token"))
+    public ActionResult reloadRailTraces(Principal principal) {
+        return run(principal, "rail-traces", () -> new ActionResult(Instant.now(), railTraceService.reload()));
     }
 
     @PostMapping("/actions/search-index")

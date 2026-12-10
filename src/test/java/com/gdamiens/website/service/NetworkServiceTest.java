@@ -50,9 +50,28 @@ class NetworkServiceTest {
             "C01847", new LineSummary("C01847", "L", "Remplacement Transilien L", TransportMode.BUS, "D282BE", "FFFFFF", true));
 
         List<LinePaths> paths = NetworkService.toLinePaths(Stream.of("C00660", "C01740", "C01742", "C01847")
-            .map(id -> new LinePathRow("IDFM:" + id, path)).toList(), lines);
+            .map(id -> new LinePathRow("IDFM:" + id, path, 0)).toList(), lines);
 
         assertThat(paths).extracting(entry -> entry.line().id()).containsExactly("C01742", "C01740");
+    }
+
+    @Test
+    void givesEachPathItsOffset() {
+        Map<String, LineSummary> lines = Map.of(
+            "C01742", new LineSummary("C01742", "A", "RER A", TransportMode.RER, "FF1400", "FFFFFF"),
+            "C01728", new LineSummary("C01728", "D", "RER D", TransportMode.RER, "008B5B", "FFFFFF"));
+        String shared = "{\"type\":\"LineString\",\"coordinates\":[[2.347,48.858],[2.373,48.844]]}";
+        String own = "{\"type\":\"MultiLineString\",\"coordinates\":[[[2.373,48.844],[2.43,48.847]],[[2.43,48.847],[2.46,48.82]]]}";
+
+        // Châtelet - Gare de Lyon side by side, the RER A's branches alone
+        List<LinePaths> paths = NetworkService.toLinePaths(List.of(
+            new LinePathRow("IDFM:C01742", shared, -0.5), new LinePathRow("IDFM:C01742", own, 0),
+            new LinePathRow("IDFM:C01728", shared, 0.5)), lines);
+
+        assertThat(paths).extracting(entry -> entry.line().id()).containsExactly("C01742", "C01728");
+        assertThat(paths.getFirst().paths()).hasSize(3);
+        assertThat(paths.getFirst().offsets()).containsExactly(-0.5, 0.0, 0.0);
+        assertThat(paths.getLast().offsets()).containsExactly(0.5);
     }
 
     @Test
