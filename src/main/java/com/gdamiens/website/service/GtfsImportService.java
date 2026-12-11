@@ -4,6 +4,7 @@ import com.gdamiens.website.client.GtfsDatasetClient;
 import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.model.GtfsImport;
 import com.gdamiens.website.repository.GtfsImportRepository;
+import com.gdamiens.website.repository.GuidedPaths;
 import org.apache.commons.lang3.StringUtils;
 import org.postgresql.PGConnection;
 import org.postgresql.copy.CopyManager;
@@ -32,7 +33,9 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -124,6 +127,29 @@ public class GtfsImportService {
 
         this.taskExecutor.execute(() -> this.importGtfs(GtfsImport.MANUAL, this.publishedVersion().orElse(null)));
         return true;
+    }
+
+    /**
+     * Runs [body] while no GTFS import runs, waiting at most [wait] for the one running to end (an import starting
+     * meanwhile is skipped, its version tried again by the watcher): what an import builds from IDFM's rail traces is
+     * never built from traces about to change
+     *
+     * @return what [body] gives, empty when an import still runs after [wait]
+     */
+    public <T> Optional<T> betweenImports(Duration wait, Supplier<T> body) {
+        try {
+            if (!this.lock.tryLock(wait.toMillis(), TimeUnit.MILLISECONDS)) {
+                return Optional.empty();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        }
+        try {
+            return Optional.ofNullable(body.get());
+        } finally {
+            this.lock.unlock();
+        }
     }
 
     /**
@@ -252,6 +278,8 @@ public class GtfsImportService {
 
                 long start = System.currentTimeMillis();
                 ScriptUtils.executeSqlScript(connection, new ClassPathResource("gtfs/post_load.sql"));
+                // The metro, RER, train, tram and cable car lines, from IDFM's rail traces where they fit
+                GuidedPaths.build(connection, STAGING_SCHEMA);
                 this.copyKeysAndIndexes(connection);
                 this.analyze(connection, tables);
                 log.info("GTFS keys, indexes and statistics built (took {}ms)", System.currentTimeMillis() - start);

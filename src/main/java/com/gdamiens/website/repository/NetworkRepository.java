@@ -357,17 +357,23 @@ public class NetworkRepository {
         return result;
     }
 
-    /** A line's paths on a map ({@code gtfs.line_paths}), GeoJSON LineString or MultiLineString */
-    public record LinePathRow(String routeId, String geoJson) {
+    /**
+     * A line's paths on a map ({@code gtfs.line_paths})
+     *
+     * @param geoJson LineString or MultiLineString
+     * @param offset  how far the map draws them from where they run, in line widths to the right of their way (the lines
+     *                sharing a stretch side by side)
+     */
+    public record LinePathRow(String routeId, String geoJson, double offset) {
     }
 
     /**
      * @return the paths of every line but the buses (metro, RER, train, tram, cable car), the whole network
      */
     public List<LinePathRow> findGuidedLinePaths() {
-        return jdbc.query("SELECT route_id, ST_AsGeoJSON(geom, 5) FROM gtfs.line_paths WHERE route_type <> 3 ORDER BY route_id",
+        return jdbc.query("SELECT route_id, ST_AsGeoJSON(geom, 5), line_offset FROM gtfs.line_paths WHERE route_type <> 3 ORDER BY route_id",
             Map.of(),
-            (rs, i) -> new LinePathRow(rs.getString(1), rs.getString(2)));
+            (rs, i) -> new LinePathRow(rs.getString(1), rs.getString(2), rs.getDouble(3)));
     }
 
     /**
@@ -378,12 +384,12 @@ public class NetworkRepository {
             .addValue("minLat", minLat).addValue("minLon", minLon).addValue("maxLat", maxLat).addValue("maxLon", maxLon);
         return jdbc.query("""
                 WITH box AS (SELECT ST_MakeEnvelope(:minLon, :minLat, :maxLon, :maxLat, 4326) AS geom)
-                SELECT p.route_id, ST_AsGeoJSON(ST_CollectionExtract(ST_Intersection(p.geom, box.geom), 2), 5)
+                SELECT p.route_id, ST_AsGeoJSON(ST_CollectionExtract(ST_Intersection(p.geom, box.geom), 2), 5), p.line_offset
                 FROM gtfs.line_paths p, box
                 WHERE p.route_type = 3 AND p.geom && box.geom
                 ORDER BY p.route_id""",
             params,
-            (rs, i) -> new LinePathRow(rs.getString(1), rs.getString(2)));
+            (rs, i) -> new LinePathRow(rs.getString(1), rs.getString(2), rs.getDouble(3)));
     }
 
     /**

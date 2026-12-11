@@ -1,0 +1,21 @@
+info:
+  name: "Action - reload rail traces"
+  type: http
+  seq: 44
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/admin/actions/rail-traces"
+  auth: inherit
+
+docs:
+  content: |-
+    Admin. Importe maintenant les tracés du réseau ferré d'IDFM (open data, environ 1 Mo, quelle que soit leur version) et redessine d'après eux les lignes de métro, RER, train, tram et téléphérique (fait sinon quand IDFM publie une nouvelle version, vérifié toutes les 6 h). 409 `gtfs_import_running` pendant un import GTFS.
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

@@ -265,6 +265,12 @@ public class ApplicationProperties {
         /** Vélib GBFS open data (no key) */
         private String velibGbfs = "https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole";
 
+        /**
+         * Opendatasoft dataset of IDFM's traces of the rail network (public, no key): its metadata give the version, its
+         * {@code /exports/geojson} the traces
+         */
+        private String railTraces = "https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/traces-du-reseau-ferre-idf";
+
         public String getPrim() {
             return prim;
         }
@@ -319,6 +325,14 @@ public class ApplicationProperties {
 
         public void setVelibGbfs(String velibGbfs) {
             this.velibGbfs = velibGbfs;
+        }
+
+        public String getRailTraces() {
+            return railTraces;
+        }
+
+        public void setRailTraces(String railTraces) {
+            this.railTraces = railTraces;
         }
     }
 

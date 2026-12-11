@@ -5,6 +5,7 @@ import com.gdamiens.website.client.PrimCircuitBreaker;
 import com.gdamiens.website.model.GtfsImport;
 import com.gdamiens.website.repository.GtfsImportRepository;
 import com.gdamiens.website.service.GtfsImportService;
+import com.gdamiens.website.service.RailTraceService;
 import com.gdamiens.website.support.FakeServer.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,8 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Base of the integration tests: the whole application on a random port, against a throwaway PostGIS (the image of
- * the CI, migrated by Liquibase) holding the {@link MiniGtfs} network, and a {@link FakeServer} standing for PRIM,
- * Navitia, Opendatasoft (GTFS, elevators, stop towns), the Géoplateforme, Vélib and Google. Every test class shares one application and one database: tests use their
+ * the CI, migrated by Liquibase) holding the {@link MiniGtfs} network and its {@link MiniTraces}, and a {@link FakeServer}
+ * standing for PRIM, Navitia, Opendatasoft (GTFS, elevators, stop towns, rail traces), the Géoplateforme, Vélib and Google. Every test class shares one application and one database: tests use their
  * own users, client addresses ({@link Api}) and stop areas where state is kept (rate limits, caches).
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -80,6 +81,7 @@ public abstract class IntegrationTest {
         registry.add("application.urls.velib-gbfs", () -> EXTERNAL.url() + "/velib");
         registry.add("application.urls.elevators", () -> EXTERNAL.url() + "/elevators");
         registry.add("application.urls.stop-zones", () -> EXTERNAL.url() + "/stop-zones");
+        registry.add("application.urls.rail-traces", () -> EXTERNAL.url() + "/rail-traces");
         registry.add("application.urls.geoplateforme", () -> EXTERNAL.url() + "/geoplateforme");
         registry.add("application.urls.photon", () -> EXTERNAL.url() + "/photon");
         registry.add("application.google.jwk-set-uri", () -> EXTERNAL.url() + "/google/certs");
@@ -101,6 +103,9 @@ public abstract class IntegrationTest {
 
     @Autowired
     protected PrimCircuitBreaker circuitBreaker;
+
+    @Autowired
+    protected RailTraceService railTraceService;
 
     /** A client with no token, at its own address */
     protected Api api;
@@ -139,6 +144,8 @@ public abstract class IntegrationTest {
         }
         gtfsImportService.importGtfs(GtfsImport.MANUAL, GTFS_VERSION);
         assertThat(gtfsImportRepository.findLast()).get().extracting(GtfsImport::status).isEqualTo(GtfsImport.SUCCESS);
+        // The metro and the RER drawn from IDFM's traces (MiniTraces), as in production once they are imported
+        assertThat(railTraceService.reload()).isPositive();
         gtfsImported = true;
     }
 

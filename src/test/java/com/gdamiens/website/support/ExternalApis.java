@@ -40,6 +40,7 @@ public final class ExternalApis {
         server.on("/prim/v2/navitia/places", Response.json(Fixtures.read("navitia/places.json")));
         server.on("/prim/disruptions_bulk/disruptions/v2", Response.json(Fixtures.read("prim/disruptions_bulk.json")));
         server.on("/elevators", Response.json(Fixtures.read("opendata/etat-des-ascenseurs.json")));
+        serveRailTraces(server, MiniTraces.network(), MiniTraces.VERSION);
         server.on("/stop-zones", Response.json("""
             [{"zdcid": "70001", "zdctown": "Paris 1er"}, {"zdcid": "70002", "zdctown": "Paris 12e"}, {"zdcid": "70003", "zdctown": "Paris 11e"},
              {"zdcid": "70004", "zdctown": "Vincennes"}, {"zdcid": "70005", "zdctown": "Fontenay-sous-Bois"},
@@ -64,6 +65,12 @@ public final class ExternalApis {
               {"station_id": "3", "is_installed": 0, "is_renting": 0, "is_returning": 0, "num_docks_available": 0, "last_reported": 1760000000,
                "num_bikes_available_types": []}
             ]}}"""));
+    }
+
+    /** IDFM's traces of the rail network: the dataset's metadata (its [version]) and its GeoJSON export */
+    public static void serveRailTraces(FakeServer server, String geoJson, Instant version) {
+        server.on("/rail-traces", Response.json("{\"metas\":{\"default\":{\"data_processed\":\"" + version + "\"}}}"));
+        server.on("/rail-traces/exports/geojson", Response.json(geoJson));
     }
 
     /** [answer] with PRIM's count of the day's calls, as its gateway adds it */
