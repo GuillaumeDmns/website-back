@@ -24,6 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** What needs an admin's look, pushed to ntfy (the tests' FakeServer) once found twice in a row */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+// Before the other classes, which check the alerts too (RailTracesIT): the site down must be raised here, and pushed
+@Order(1)
 class AlertsIT extends IntegrationTest {
 
     @Autowired
