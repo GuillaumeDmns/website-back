@@ -1,5 +1,6 @@
 package com.gdamiens.website.service;
 
+import com.gdamiens.website.client.PrimAnswer;
 import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.client.StopCall;
 import com.gdamiens.website.controller.object.v2.Departure;
@@ -122,10 +123,10 @@ class DepartureServiceTest {
         PrimRealtimeClient prim = mock(PrimRealtimeClient.class);
         DepartureService service = new DepartureService(mock(NetworkService.class), mock(NetworkRepository.class), prim,
             mock(TrafficService.class));
-        when(prim.getStopCalls("IDFM:72124")).thenReturn(List.of(
+        when(prim.getStopCalls("IDFM:72124")).thenReturn(new PrimAnswer<>(List.of(
             arriving("134706", "C", null),
             arriving("134708", "C", false),
-            arriving("134710", "A", true)));
+            arriving("134710", "A", true)), null));
 
         assertThat(service.getArrivals("IDFM:72124", "C01740"))
             .extracting(DepartureService.Arrival::trainNumber, DepartureService.Arrival::platform)

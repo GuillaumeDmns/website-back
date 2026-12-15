@@ -40,7 +40,7 @@ import java.util.stream.Stream;
 /**
  * Next departures of a line from a stop area that stop at a further one, with their arrival there and, from their
  * scheduled trip, where they stop in between (a direct train skips some): what a traveller can take for a ride of a
- * journey. Cached 30 s per line and stop pair.
+ * journey. Cached per line and stop pair, as long as the departures of the boarding stop are the latest.
  * <p>
  * The arrival comes from the real-time arrivals at the alighting stop (its stop-monitoring: same train number, else
  * the vehicle expected there about when it should arrive), else from its scheduled GTFS trip shifted by its delay,
@@ -84,7 +84,8 @@ public class RideService {
 
     private final NetworkRepository networkRepository;
 
-    private final TtlCache<Key, List<Ride>> cache = new TtlCache<>(Duration.ofSeconds(30), 5000);
+    /** Each entry good as long as its boarding stop's departures: kept 30 s more, they would be up to a minute old */
+    private final TtlCache<Key, List<Ride>> cache = new TtlCache<>(Duration.ofSeconds(35), 5000);
 
     /** Scheduled rides between two stop areas over a service day */
     private final TtlCache<DayKey, List<ScheduledRide>> dayCache = new TtlCache<>(Duration.ofHours(6), 5000);
@@ -123,7 +124,7 @@ public class RideService {
         // Close to now, the list from now is shared
         Instant start = after == null || after.isBefore(now.plus(NEAR_FUTURE)) ? null
             : after.truncatedTo(ChronoUnit.MINUTES);
-        return cache.get(new Key(lineId, fromId, toId, start), this::load).stream()
+        return cache.getRenewed(new Key(lineId, fromId, toId, start), this::load, rides -> departureService.freshFor(fromId).orElse(Duration.ZERO)).stream()
             .filter(ride -> start == null || !ride.departure().time().isBefore(start.minus(PAST_MARGIN)))
             .limit(Math.clamp(limit, 1, MAX_RIDES))
             .toList();

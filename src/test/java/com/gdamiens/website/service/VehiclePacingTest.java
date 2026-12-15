@@ -18,12 +18,52 @@ class VehiclePacingTest {
 
     private final ApiQuota quota = new ApiQuota(new ApplicationProperties(), clock);
 
-    private final VehiclePacing pacing = new VehiclePacing(quota, clock);
+    private final VehiclePacing pacing = new VehiclePacing(quota, clock, new ApplicationProperties());
 
     private void used(int requests) {
         for (int i = 0; i < requests; i++) {
             quota.consume(ApiQuota.Feature.VEHICLES);
         }
+    }
+
+    @Test
+    void aLineIsAskedAgainAsSoonAsPrimHasSomethingNewWhileLittleIsUsed() {
+        // 584 earned by 08:00: up to half of them, every time PRIM has a new answer
+        used(290);
+        assertThat(pacing.interval("C01371")).isEqualTo(Duration.ofSeconds(31));
+
+        // Then less and less often
+        used(147);
+        assertThat(pacing.interval("C01371")).isBetween(Duration.ofSeconds(44), Duration.ofSeconds(47));
+        // The whole network is renewed every minute: never sooner
+        assertThat(pacing.networkInterval()).isEqualTo(Duration.ofSeconds(60));
+    }
+
+    @Test
+    void theNetworkIsAskedFromTwoLines() {
+        pacing.watch("C01371");
+        assertThat(pacing.networkAsked()).isFalse();
+        pacing.watch("C01742");
+        assertThat(pacing.networkAsked()).isTrue();
+
+        clock.advance(VehiclePacing.WATCHED);
+        pacing.watch("C01371");
+        assertThat(pacing.networkAsked()).isFalse();
+    }
+
+    @Test
+    void theDevelopmentMachineKeepsToItsShareOfTheProductionsQuota() {
+        ApplicationProperties properties = new ApplicationProperties();
+        properties.getVehicles().setQuotaShare(0.2);
+        VehiclePacing development = new VehiclePacing(quota, clock, properties);
+        // The production's requests, on the same key: not this server's
+        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, 1_500, 700);
+        assertThat(development.interval("C01371")).isEqualTo(Duration.ofSeconds(31));
+
+        // 270 a day, 116 of them by 08:00: a page left open then costs one every 5 min
+        used(120);
+        assertThat(development.interval("C01371")).isEqualTo(Duration.ofMinutes(5));
+        assertThat(development.state().limit()).isEqualTo(270);
     }
 
     @Test
@@ -70,7 +110,7 @@ class VehiclePacingTest {
         // An hour later the day has earned 48 more
         clock.advance(Duration.ofHours(1));
 
-        assertThat(pacing.interval("C01371")).isEqualTo(Duration.ofSeconds(60));
+        assertThat(pacing.interval("C01371")).isLessThanOrEqualTo(Duration.ofSeconds(60));
     }
 
     @Test
@@ -107,14 +147,16 @@ class VehiclePacingTest {
     }
 
     @Test
-    void linesAreWatchedForFiveMinutes() {
-        assertThat(pacing.anyWatched()).isFalse();
+    void aLineLookedAtForAMomentIsNoLongerWatchedSoonAfter() {
         pacing.watch("C01371");
-        assertThat(pacing.anyWatched()).isTrue();
+        assertThat(pacing.state().watchedLines()).isEqualTo(1);
 
-        clock.advance(Duration.ofMinutes(6));
+        // Longer than the apps wait between two requests
+        clock.advance(Duration.ofSeconds(90));
+        assertThat(pacing.state().watchedLines()).isEqualTo(1);
+        clock.advance(Duration.ofSeconds(10));
 
-        assertThat(pacing.anyWatched()).isFalse();
+        assertThat(pacing.state().watchedLines()).isZero();
     }
 
     @Test

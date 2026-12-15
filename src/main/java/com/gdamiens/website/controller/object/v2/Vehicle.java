@@ -44,6 +44,11 @@ public record Vehicle(String id, String name, String destination, int direction,
             calls, stale, leftAt, trainLength, journeyKey);
     }
 
+    public Vehicle withProgress(double progress) {
+        return new Vehicle(id, name, destination, direction, branch, fromStopId, toStopId, toStopName, progress, expectedAt, delaySeconds,
+            calls, stale, leftAt, trainLength, journeyKey);
+    }
+
     public Vehicle withLeftAt(Instant leftAt) {
         return new Vehicle(id, name, destination, direction, branch, fromStopId, toStopId, toStopName, progress, expectedAt, delaySeconds,
             calls, stale, leftAt, trainLength, journeyKey);

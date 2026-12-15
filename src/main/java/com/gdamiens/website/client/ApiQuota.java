@@ -6,6 +6,7 @@ import com.gdamiens.website.security.Role;
 import com.gdamiens.website.utils.ParisTime;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -157,6 +159,20 @@ public class ApiQuota {
         }
         if (count == limit / 2 || count == limit * 8 / 10) {
             log.warn("{} requests to {} today ({} allowed, {} by guests)", count, api, limit, counter.guestDay().get());
+        }
+    }
+
+    /**
+     * [request] counted as the server's own, not in the guests' share: what it gives is shared by every caller, and its
+     * pace is not the caller's ({@code VehiclePacing})
+     */
+    public static <T> T asServer(Supplier<T> request) {
+        SecurityContext caller = SecurityContextHolder.getContext();
+        SecurityContextHolder.clearContext();
+        try {
+            return request.get();
+        } finally {
+            SecurityContextHolder.setContext(caller);
         }
     }
 

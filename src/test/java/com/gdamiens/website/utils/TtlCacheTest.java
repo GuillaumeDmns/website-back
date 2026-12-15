@@ -41,6 +41,23 @@ class TtlCacheTest {
     }
 
     @Test
+    void aValueMaySayHowLongItIsGood() throws InterruptedException {
+        TtlCache<String, Integer> cache = new TtlCache<>(Duration.ofMinutes(1), 10);
+        AtomicInteger loads = new AtomicInteger();
+
+        cache.getRenewed("a", key -> loads.incrementAndGet(), value -> Duration.ofMillis(20));
+        cache.getRenewed("b", key -> loads.incrementAndGet(), value -> Duration.ofHours(1));
+        assertThat(cache.goodFor("b")).hasValueSatisfying(left -> assertThat(left).isBetween(Duration.ofSeconds(58), Duration.ofMinutes(1)));
+        Thread.sleep(40);
+
+        assertThat(cache.goodFor("a")).isEmpty();
+        assertThat(cache.goodFor("c")).isEmpty();
+        assertThat(cache.getRenewed("a", key -> loads.incrementAndGet(), value -> Duration.ofHours(1))).isEqualTo(3);
+        // At most the cache's own duration, whatever the value says
+        assertThat(cache.goodFor("a")).hasValueSatisfying(left -> assertThat(left).isLessThanOrEqualTo(Duration.ofMinutes(1)));
+    }
+
+    @Test
     void reloadsOnceExpired() throws InterruptedException {
         TtlCache<String, Integer> cache = new TtlCache<>(Duration.ofMillis(20), 10);
         AtomicInteger loads = new AtomicInteger();

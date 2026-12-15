@@ -1,18 +1,17 @@
 package com.gdamiens.website.service;
 
 import com.gdamiens.website.utils.Geo;
+import com.gdamiens.website.utils.Refreshed;
 import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.configuration.HttpClientConfig;
 import com.gdamiens.website.controller.object.v2.BikeStation;
 import org.apache.hc.client5.http.classic.HttpClient;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -20,19 +19,28 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
- * Vélib stations from the GBFS open data (no key): locations refreshed every 6 h, availability every minute. One
- * fetch at a time; a failed fetch keeps the last data.
+ * Vélib stations from the GBFS open data (no key): locations refreshed every 6 h, availability as the feed is made
+ * again, about every minute. One fetch at a time, a failed one keeping the last data ({@link Refreshed}).
  */
 @Service
 public class BikeService {
 
-    private static final Logger log = LoggerFactory.getLogger(BikeService.class);
-
     private static final Duration INFORMATION_TTL = Duration.ofHours(6);
 
-    private static final Duration STATUS_TTL = Duration.ofSeconds(60);
+    private static final Duration STATUS_PERIOD = Duration.ofSeconds(60);
+
+    private static final Duration STATUS_SHORTEST = Duration.ofSeconds(20);
+
+    /** The stations at once, and the new availability a moment later rather than a request waiting seconds for it */
+    private static final Duration STATUS_PATIENCE = Duration.ofMillis(700);
+
+    private static final Duration STATUS_TOO_OLD = Duration.ofMinutes(5);
+
+    /** The feed down at the first request */
+    private static final Duration RETRY = Duration.ofSeconds(15);
 
     /** Stations returned for an area at most */
     public static final int MAX_STATIONS = 300;
@@ -47,15 +55,22 @@ public class BikeService {
     private record Status(int mechanical, int electric, int docks, boolean renting, boolean returning, Instant reportedAt) {
     }
 
-    private volatile Map<String, Information> information = Map.of();
-    private volatile Instant informationAt = Instant.EPOCH;
-    private volatile Map<String, Status> status = Map.of();
-    private volatile Instant statusAt = Instant.EPOCH;
+    /** The availability of every station, and when the feed was made (null when it doesn't say) */
+    private record Availability(Map<String, Status> stations, Instant madeAt) {
+    }
+
+    private final Refreshed<Map<String, Information>> information;
+
+    private final Refreshed<Availability> status;
 
     public BikeService(HttpClient httpClient, ApplicationProperties applicationProperties) {
         this.gbfsUrl = applicationProperties.getUrls().getVelibGbfs();
         this.restTemplate = new RestTemplate(List.of(new JacksonJsonHttpMessageConverter()));
         this.restTemplate.setRequestFactory(HttpClientConfig.requestFactory(httpClient, HttpClientConfig.DEFAULT_READ_TIMEOUT));
+        this.information = new Refreshed<>("velib-stations", Duration.ZERO, INFORMATION_TTL.multipliedBy(4), this::fetchInformation,
+            stations -> INFORMATION_TTL, Clock.systemUTC()).withFallback(Map.of(), RETRY);
+        this.status = new Refreshed<>("velib-status", STATUS_PATIENCE, STATUS_TOO_OLD, this::fetchStatus,
+            availability -> goodFor(availability.madeAt(), Instant.now()), Clock.systemUTC()).withFallback(new Availability(Map.of(), null), RETRY);
     }
 
     /**
@@ -83,11 +98,15 @@ public class BikeService {
             .toList();
     }
 
+    /** How long the availability just given is the latest, for the apps to ask again then */
+    public Optional<Duration> freshFor() {
+        return status.goodFor();
+    }
+
     private List<BikeStation> stations() {
-        refresh();
-        Map<String, Status> statuses = status;
+        Map<String, Status> statuses = status.get().stations();
         List<BikeStation> stations = new ArrayList<>();
-        for (Information info : information.values()) {
+        for (Information info : information.get().values()) {
             Status s = statuses.get(info.id());
             if (s != null) {
                 stations.add(new BikeStation(info.id(), info.code(), info.name(), info.lat(), info.lon(), info.capacity(),
@@ -97,47 +116,44 @@ public class BikeService {
         return stations;
     }
 
-    private synchronized void refresh() {
-        Instant now = Instant.now();
-        if (informationAt.plus(INFORMATION_TTL).isBefore(now)) {
-            try {
-                Map<String, Information> next = new HashMap<>();
-                for (JsonNode station : fetch("station_information").path("data").path("stations").values()) {
-                    String id = station.path("station_id").asString();
-                    next.put(id, new Information(id, station.path("stationCode").asString(null), station.path("name").asString(),
-                        station.path("lat").asDouble(), station.path("lon").asDouble(), station.path("capacity").asInt()));
-                }
-                information = next;
-                informationAt = now;
-            } catch (RestClientException e) {
-                log.warn("Vélib stations unavailable: {}", e.getMessage());
-            }
+    private Map<String, Information> fetchInformation() {
+        Map<String, Information> next = new HashMap<>();
+        for (JsonNode station : fetch("station_information").path("data").path("stations").values()) {
+            String id = station.path("station_id").asString();
+            next.put(id, new Information(id, station.path("stationCode").asString(null), station.path("name").asString(),
+                station.path("lat").asDouble(), station.path("lon").asDouble(), station.path("capacity").asInt()));
         }
-        if (statusAt.plus(STATUS_TTL).isBefore(now)) {
-            try {
-                Map<String, Status> next = new HashMap<>();
-                for (JsonNode station : fetch("station_status").path("data").path("stations").values()) {
-                    if (station.path("is_installed").asInt() != 1) {
-                        continue;
-                    }
-                    int mechanical = 0;
-                    int electric = 0;
-                    for (JsonNode type : station.path("num_bikes_available_types").values()) {
-                        mechanical += type.path("mechanical").asInt(0);
-                        electric += type.path("ebike").asInt(0);
-                    }
-                    next.put(station.path("station_id").asString(), new Status(mechanical, electric, station.path("num_docks_available").asInt(),
-                        station.path("is_renting").asInt() == 1, station.path("is_returning").asInt() == 1,
-                        Instant.ofEpochSecond(station.path("last_reported").asLong())));
-                }
-                status = next;
-                statusAt = now;
-            } catch (RestClientException e) {
-                log.warn("Vélib availability unavailable: {}", e.getMessage());
-                // Not again before the next period
-                statusAt = now.minus(STATUS_TTL).plusSeconds(15);
+        return next;
+    }
+
+    private Availability fetchStatus() {
+        JsonNode feed = fetch("station_status");
+        Map<String, Status> next = new HashMap<>();
+        for (JsonNode station : feed.path("data").path("stations").values()) {
+            if (station.path("is_installed").asInt() != 1) {
+                continue;
             }
+            int mechanical = 0;
+            int electric = 0;
+            for (JsonNode type : station.path("num_bikes_available_types").values()) {
+                mechanical += type.path("mechanical").asInt(0);
+                electric += type.path("ebike").asInt(0);
+            }
+            next.put(station.path("station_id").asString(), new Status(mechanical, electric, station.path("num_docks_available").asInt(),
+                station.path("is_renting").asInt() == 1, station.path("is_returning").asInt() == 1,
+                Instant.ofEpochSecond(station.path("last_reported").asLong())));
         }
+        long madeAt = feed.path("last_updated").asLong(feed.path("lastUpdatedOther").asLong(0));
+        return new Availability(next, madeAt == 0 ? null : Instant.ofEpochSecond(madeAt));
+    }
+
+    /** The feed is made again about every minute: asked then, not a minute after it was read */
+    static Duration goodFor(Instant madeAt, Instant now) {
+        if (madeAt == null) {
+            return STATUS_PERIOD;
+        }
+        Duration left = Duration.between(now, madeAt.plus(STATUS_PERIOD).plusSeconds(3));
+        return left.compareTo(STATUS_SHORTEST) < 0 ? STATUS_SHORTEST : left.compareTo(STATUS_PERIOD) > 0 ? STATUS_PERIOD : left;
     }
 
     private JsonNode fetch(String feed) {

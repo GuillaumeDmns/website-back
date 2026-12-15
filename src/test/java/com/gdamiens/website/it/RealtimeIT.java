@@ -94,6 +94,28 @@ class RealtimeIT extends IntegrationTest {
     }
 
     @Test
+    void saysHowLongItsAnswersAreTheLatest() {
+        // PRIM made its answer for this stop (no other test's) 20 s ago, for someone else: another one in 10 s
+        String made = Instant.now().minusSeconds(20).toString();
+        EXTERNAL.on("/prim/stop-monitoring", request -> Response.json(SiriJson.stopMonitoring(List.of())
+            .replaceFirst("\\{\"StopMonitoringDelivery\"", "{\"ResponseTimestamp\":\"" + made + "\",\"StopMonitoringDelivery\"")));
+
+        assertThat(maxAge(user.get("/api/v2/stops/" + MiniGtfs.CROIX_DE_BERNY + "/departures"))).isBetween(5, 11);
+        // The traffic until PRIM publishes it again, the network for minutes, an account's data never
+        assertThat(maxAge(user.get("/api/v2/traffic"))).isBetween(1, 60);
+        assertThat(maxAge(user.get("/api/v2/lines/C01371"))).isEqualTo(600);
+        assertThat(user.get("/api/v2/me/favorites").header("Cache-Control")).contains("no-store");
+        assertThat(user.get("/api/v2/lines/C99999").header("Cache-Control")).contains("no-store");
+    }
+
+    /** {@code Cache-Control: private, max-age=31} */
+    private static int maxAge(Api.Response response) {
+        String cacheControl = response.header("Cache-Control");
+        assertThat(cacheControl).startsWith("private, max-age=");
+        return Integer.parseInt(cacheControl.substring("private, max-age=".length()));
+    }
+
+    @Test
     void filtersALine() {
         JsonNode lines = user.get("/api/v2/stops/IDFM:70001/departures?lineId=C01742&limit=1").json().path("lines");
 
@@ -127,8 +149,8 @@ class RealtimeIT extends IntegrationTest {
             new SiriJson.Journey("RERA-9", MiniGtfs.RER_A, "Fontenay-sous-Bois", null, "UPAC",
                 List.of(new SiriJson.Call("IDFM:2002", now, now.plusSeconds(60)))))))));
 
-        List<StopCall> calls = primRealtimeClient.getStopCalls(MiniGtfs.CHATELET);
-        List<EstimatedVehicleJourney> journeys = primRealtimeClient.getEstimatedVehicleJourneys(MiniGtfs.RER_A);
+        List<StopCall> calls = primRealtimeClient.getStopCalls(MiniGtfs.CHATELET).value();
+        List<EstimatedVehicleJourney> journeys = primRealtimeClient.getEstimatedVehicleJourneys(MiniGtfs.RER_A).value();
 
         assertThat(calls).singleElement().satisfies(call -> {
             assertThat(call.destination()).isEqualTo("Marne-la-Vallée");
@@ -188,7 +210,7 @@ class RealtimeIT extends IntegrationTest {
         assertThat(EXTERNAL.requests("/prim/estimated-timetable")).singleElement()
             .satisfies(request -> assertThat(request.param("LineRef")).isEqualTo("STIF:Line::C01742:"));
 
-        // Cached a minute: the estimated-timetable quota is small
+        // Cached until PRIM has a new answer: the estimated-timetable quota is small
         user.get("/api/v2/lines/C01742/vehicles");
         assertThat(EXTERNAL.requests("/prim/estimated-timetable")).hasSize(1);
     }

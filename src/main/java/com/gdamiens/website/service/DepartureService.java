@@ -1,6 +1,7 @@
 package com.gdamiens.website.service;
 
 import com.gdamiens.website.utils.ParisTime;
+import com.gdamiens.website.client.PrimAnswer;
 import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.client.SiriValues;
 import com.gdamiens.website.client.StopCall;
@@ -43,7 +44,8 @@ import java.util.stream.Stream;
 /**
  * Next departures of a stop area: PRIM stop-monitoring (real time) for the lines it covers, GTFS schedule for the
  * other lines (or all of them when PRIM cannot be reached). Each stop area is fetched from PRIM at most every 30 s
- * whatever the number of clients.
+ * whatever the number of clients, as soon as PRIM has a new answer for it ({@link PrimAnswer}); the apps are told when
+ * ({@link #freshFor}).
  */
 @Service
 public class DepartureService {
@@ -76,9 +78,16 @@ public class DepartureService {
 
     private final TrafficService trafficService;
 
-    private final TtlCache<String, Optional<StopDepartures>> cache = new TtlCache<>(Duration.ofSeconds(30), 10000);
+    /** Longer than PRIM gives the same answer: each entry is good until its stop's next one */
+    private static final Duration LONGEST = Duration.ofSeconds(35);
 
-    private final TtlCache<String, Optional<List<StopCall>>> callCache = new TtlCache<>(Duration.ofSeconds(30), 10000);
+    /** Schedule only (PRIM down): the real time is looked for again soon */
+    private static final Duration WITHOUT_REALTIME = Duration.ofSeconds(10);
+
+    /** Made from {@link #callCache}'s, and good as long as them: kept longer, its times would be up to a minute old */
+    private final TtlCache<String, Optional<StopDepartures>> cache = new TtlCache<>(LONGEST, 10000);
+
+    private final TtlCache<String, Optional<PrimAnswer<List<StopCall>>>> callCache = new TtlCache<>(LONGEST, 10000);
 
     public DepartureService(NetworkService networkService, NetworkRepository networkRepository, PrimRealtimeClient primRealtimeClient,
                             TrafficService trafficService) {
@@ -95,12 +104,27 @@ public class DepartureService {
     public Optional<StopDepartures> getDepartures(String stopAreaId, String lineId, int limit) {
         Optional<StopDepartures> departures;
         try {
-            departures = cache.get(stopAreaId, id -> loadDepartures(id, true));
+            departures = cache.getRenewed(stopAreaId, id -> loadDepartures(id, true),
+                loaded -> callCache.goodFor(stopAreaId).orElse(Duration.ZERO));
         } catch (QuotaExceededException e) {
             // The guests' share is used up: schedule only for this caller, not cached so that accounts keep real time
             departures = loadDepartures(stopAreaId, false);
         }
         return departures.map(stopDepartures -> filter(stopDepartures, lineId, limit));
+    }
+
+    /** How long the departures given for a stop area are the latest there are, empty when asking again may give others */
+    public Optional<Duration> freshFor(String stopAreaId) {
+        return cache.goodFor(stopAreaId);
+    }
+
+    /**
+     * How long departures around a position are the latest: until every stop has new ones (within 30 s), so that asking
+     * again then renews them all at once
+     */
+    public Optional<Duration> freshFor(List<StopDepartures> around) {
+        return around.stream().map(departures -> freshFor(departures.stop().id()).orElse(Duration.ZERO)).max(Comparator.naturalOrder())
+            .filter(Duration::isPositive);
     }
 
     /**
@@ -155,12 +179,12 @@ public class DepartureService {
     }
 
     /**
-     * Stop-monitoring of a stop area, fetched at most every 30 s; empty when PRIM can't be reached
+     * Stop-monitoring of a stop area, fetched again once PRIM has a new answer; empty when PRIM can't be reached
      *
      * @throws QuotaExceededException when the guests' share is used up (not cached: accounts can still call)
      */
     private Optional<List<StopCall>> calls(String stopAreaId) {
-        return callCache.get(stopAreaId, id -> {
+        return callCache.getRenewed(stopAreaId, id -> {
             try {
                 return Optional.of(primRealtimeClient.getStopCalls(id));
             } catch (QuotaExceededException e) {
@@ -173,7 +197,7 @@ public class DepartureService {
                 LOGGER.warn("Real-time departures unavailable for {}: {}", id, e.getMessage());
                 return Optional.empty();
             }
-        });
+        }, answer -> answer.map(calls -> calls.goodFor(Instant.now())).orElse(WITHOUT_REALTIME)).map(PrimAnswer::value);
     }
 
     /** @param realtime false to only read the schedule */

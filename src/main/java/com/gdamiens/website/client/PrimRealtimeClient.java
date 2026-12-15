@@ -30,6 +30,9 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,11 +86,12 @@ public class PrimRealtimeClient extends PrimClient {
      *
      * @param stopAreaId GTFS stop area ({@code IDFM:71264}), i.e. SIRI {@code STIF:StopArea:SP:71264:}
      */
-    public List<StopCall> getStopCalls(String stopAreaId) {
+    public PrimAnswer<List<StopCall>> getStopCalls(String stopAreaId) {
         UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(primUrl()).path("/stop-monitoring")
             .queryParam("MonitoringRef", "STIF:StopArea:SP:" + stopAreaId.substring(stopAreaId.lastIndexOf(':') + 1) + ":");
 
-        return get(ApiQuota.Feature.DEPARTURES, builder)
+        Optional<ServiceDelivery> delivery = get(ApiQuota.Feature.DEPARTURES, builder);
+        return new PrimAnswer<>(delivery
             .map(ServiceDelivery::getStopMonitoringDelivery)
             .filter(deliveries -> !deliveries.isEmpty())
             .map(deliveries -> deliveries.getFirst())
@@ -96,7 +100,7 @@ public class PrimRealtimeClient extends PrimClient {
             .stream()
             .map(StopCall::from)
             .filter(Objects::nonNull)
-            .toList();
+            .toList(), madeAt(delivery));
     }
 
     /**
@@ -104,11 +108,12 @@ public class PrimRealtimeClient extends PrimClient {
      *
      * @param lineId IDFM line id ({@code C01371})
      */
-    public List<EstimatedVehicleJourney> getEstimatedVehicleJourneys(String lineId) {
+    public PrimAnswer<List<EstimatedVehicleJourney>> getEstimatedVehicleJourneys(String lineId) {
         UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(primUrl()).path("/estimated-timetable")
             .queryParam("LineRef", "STIF:Line::" + lineId + ":");
 
-        return get(ApiQuota.Feature.VEHICLES, builder)
+        Optional<ServiceDelivery> delivery = get(ApiQuota.Feature.VEHICLES, builder);
+        return new PrimAnswer<>(delivery
             .map(ServiceDelivery::getEstimatedTimetableDelivery)
             .filter(deliveries -> !deliveries.isEmpty())
             .map(deliveries -> deliveries.getFirst())
@@ -116,17 +121,41 @@ public class PrimRealtimeClient extends PrimClient {
             .filter(frames -> !frames.isEmpty())
             .map(frames -> frames.getFirst())
             .map(EstimatedJourneyVersionFrame::getEstimatedVehicleJourney)
-            .orElseThrow(() -> new CustomException("IDFM response body does not contain any journey", HttpStatus.INTERNAL_SERVER_ERROR));
+            .orElseThrow(() -> new CustomException("IDFM response body does not contain any journey", HttpStatus.INTERNAL_SERVER_ERROR)),
+            madeAt(delivery));
+    }
+
+    /** When PRIM made an answer */
+    private static Instant madeAt(Optional<ServiceDelivery> delivery) {
+        return delivery.map(ServiceDelivery::getResponseTimestamp).map(PrimRealtimeClient::instant).orElse(null);
+    }
+
+    /** A date of the answers ({@code 2026-12-12T17:51:24.068Z}, also with an offset), null when it can't be read */
+    private static Instant instant(String date) {
+        try {
+            return date == null || date.isBlank() ? null : OffsetDateTime.parse(date).toInstant();
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The whole network's vehicle journeys
+     *
+     * @param lines      the JSON array of each line's journeys, by IDFM line id ({@code C01371})
+     * @param madeAt     when PRIM made the answer, null when it doesn't say
+     * @param recordedAt the latest {@code RecordedAtTime} of its journeys: PRIM renews them all together, every minute
+     *                   (measured on 12 December 2026), and gives the same ones meanwhile; null when none says
+     */
+    public record NetworkJourneys(Map<String, byte[]> lines, Instant madeAt, Instant recordedAt) {
     }
 
     /**
      * Vehicle journeys of the whole network (estimated-timetable with {@code LineRef=ALL}, about 30 MB of JSON, 3 MB
      * gzipped, in November 2026), read as they come and kept as JSON per line: a journey is only turned into objects
      * when its line is asked for ({@link #readJourneys})
-     *
-     * @return the JSON array of each line's journeys, by IDFM line id ({@code C01371})
      */
-    public Map<String, byte[]> getNetworkVehicleJourneys() {
+    public NetworkJourneys getNetworkVehicleJourneys() {
         URI uri = UriComponentsBuilder.fromUriString(primUrl()).path("/estimated-timetable").queryParam("LineRef", "ALL").build().toUri();
 
         return call(ApiQuota.Feature.VEHICLES, () -> bulkRestTemplate.execute(uri, HttpMethod.GET, bulkRestTemplate.httpEntityCallback(request()),
@@ -139,20 +168,29 @@ public class PrimRealtimeClient extends PrimClient {
     }
 
     /** The {@code EstimatedVehicleJourney} items of an estimated-timetable answer, grouped by line as JSON arrays */
-    static Map<String, byte[]> splitByLine(InputStream body) {
+    static NetworkJourneys splitByLine(InputStream body) {
         Map<String, ByteArrayOutputStream> lines = new HashMap<>();
+        Instant madeAt = null;
+        Instant recordedAt = null;
         try (JsonParser parser = SIRI_JSON.createParser(body)) {
             JsonToken token;
             while ((token = parser.nextToken()) != null) {
-                if (token != JsonToken.PROPERTY_NAME || !"EstimatedVehicleJourney".equals(parser.currentName())) {
+                if (token != JsonToken.PROPERTY_NAME) {
+                    continue;
+                }
+                if (madeAt == null && "ResponseTimestamp".equals(parser.currentName())) {
+                    madeAt = parser.nextToken() == JsonToken.VALUE_STRING ? instant(parser.getString()) : null;
+                    continue;
+                }
+                if (!"EstimatedVehicleJourney".equals(parser.currentName())) {
                     continue;
                 }
                 token = parser.nextToken();
                 if (token == JsonToken.START_OBJECT) {
-                    addJourney(parser, lines);
+                    recordedAt = latest(recordedAt, addJourney(parser, lines));
                 } else if (token == JsonToken.START_ARRAY) {
                     while (parser.nextToken() == JsonToken.START_OBJECT) {
-                        addJourney(parser, lines);
+                        recordedAt = latest(recordedAt, addJourney(parser, lines));
                     }
                 } else {
                     parser.skipChildren();
@@ -164,20 +202,26 @@ public class PrimRealtimeClient extends PrimClient {
             out.write(']');
             journeys.put(lineId, out.toByteArray());
         });
-        return journeys;
+        return new NetworkJourneys(journeys, madeAt, recordedAt);
     }
 
-    private static void addJourney(JsonParser parser, Map<String, ByteArrayOutputStream> lines) {
+    private static Instant latest(Instant a, Instant b) {
+        return a == null || b != null && b.isAfter(a) ? b : a;
+    }
+
+    /** @return when the journey was recorded, null when it doesn't say */
+    private static Instant addJourney(JsonParser parser, Map<String, ByteArrayOutputStream> lines) {
         JsonNode journey = JOURNEY_READER.readValue(parser);
         String lineRef = textValue(journey.get("LineRef"));
         // STIF:Line::C01371:
         String[] parts = lineRef == null ? new String[0] : lineRef.split(":");
         if (parts.length < 4 || parts[3].isEmpty()) {
-            return;
+            return null;
         }
         ByteArrayOutputStream out = lines.computeIfAbsent(parts[3], id -> new ByteArrayOutputStream());
         out.write(out.size() == 0 ? '[' : ',');
         out.writeBytes(SIRI_JSON.writeValueAsBytes(journey));
+        return instant(textValue(journey.get("RecordedAtTime")));
     }
 
     /** A SIRI text tag: a string, {@code {"value": …}} or a list of it */

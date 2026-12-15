@@ -21,10 +21,11 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The vehicle journeys of the whole network, asked to PRIM in one request (estimated-timetable "requête globale") about
- * every minute while some line's vehicles are watched, nothing while nobody watches any ({@link VehiclePacing} gives
- * the pace). One request serves every line, where asking each line alone costs a request per line: the
- * estimated-timetable quota is small. A line missing from it or a snapshot older than
- * {@link #MAX_AGE} (PRIM down, quota used up) are asked line by line, as before ({@link VehicleService}).
+ * every minute while the vehicles of several lines are watched, nothing otherwise ({@link VehiclePacing} gives the
+ * pace, and says when it is worth it). One request serves every line, where asking each line alone costs a request per
+ * line: the estimated-timetable quota is small. It is made when PRIM has just renewed the journeys, once a minute,
+ * rather than a minute after the last one. A line missing from it or a snapshot older than {@link #MAX_AGE} (PRIM down,
+ * quota used up) are asked line by line ({@link VehicleService}).
  * <p>
  * Off with {@code application.vehicles.network-feed} (the development machine, which shares the production's PRIM
  * key). The snapshot lives in memory, each line's journeys kept as JSON until asked for (about 30 MB in all).
@@ -38,6 +39,15 @@ public class NetworkVehicleFeed {
     public static final Duration MAX_AGE = Duration.ofMinutes(2);
 
     /**
+     * PRIM renews the journeys of the whole network together, every minute, and gives them a few seconds later (measured
+     * on 12 December 2026)
+     */
+    static final Duration RENEWED = Duration.ofSeconds(68);
+
+    /** The time to read the network, for the apps told when to ask again */
+    private static final Duration READING = Duration.ofSeconds(4);
+
+    /**
      * One line's journeys in a snapshot
      *
      * @param at when the snapshot was read
@@ -49,7 +59,11 @@ public class NetworkVehicleFeed {
         }
     }
 
-    private record Snapshot(Instant at, Map<String, byte[]> lines) {
+    /**
+     * @param madeAt     when PRIM made it, null when it doesn't say
+     * @param recordedAt when its journeys were renewed, null when they don't say
+     */
+    private record Snapshot(Instant at, Map<String, byte[]> lines, Instant madeAt, Instant recordedAt) {
     }
 
     private final PrimRealtimeClient primRealtimeClient;
@@ -79,28 +93,59 @@ public class NetworkVehicleFeed {
     }
 
     /**
-     * @return the line's journeys in the current snapshot, empty when it is too old or lacks the line (then the line
-     * is asked alone)
+     * @return the line's journeys in the current snapshot, empty when it is too old (a minute when it is no longer read:
+     * too few lines watched) or lacks the line (then the line is asked alone)
      */
     public Optional<Line> line(String lineId) {
         Snapshot current = snapshot;
-        if (current == null || current.at().isBefore(clock.instant().minus(MAX_AGE))) {
+        Duration maxAge = pacing.networkAsked() ? MAX_AGE : VehiclePacing.SHORTEST;
+        if (current == null || current.at().isBefore(clock.instant().minus(maxAge))) {
             return Optional.empty();
         }
         return Optional.ofNullable(current.lines().get(lineId)).map(json -> new Line(current.at(), json));
     }
 
-    /** Reads the network when lines are watched and the snapshot is due */
-    @Scheduled(initialDelay = 5, fixedDelay = 5, timeUnit = TimeUnit.SECONDS)
+    /** Whether the whole network is asked here at all (not on the development machine) */
+    public boolean enabled() {
+        return enabled;
+    }
+
+    /** Reads the network when enough lines are watched and the snapshot is due */
+    @Scheduled(initialDelay = 5, fixedDelay = 2, timeUnit = TimeUnit.SECONDS)
     public void tick() {
-        if (!enabled || !pacing.anyWatched()) {
-            return;
-        }
-        Instant last = attempted;
-        if (last != null && last.isAfter(clock.instant().minus(pacing.networkInterval()))) {
+        if (!enabled || !pacing.networkAsked() || clock.instant().isBefore(nextRead())) {
             return;
         }
         read();
+    }
+
+    /**
+     * When the network is to be read again: as {@link VehiclePacing} paces it, sooner when PRIM has renewed the journeys
+     * since (read once at the wrong moment of its minute, they would stay up to a minute behind), unless the requests
+     * made are ahead of the day
+     */
+    private Instant nextRead() {
+        Instant last = attempted;
+        if (last == null) {
+            return Instant.MIN;
+        }
+        Instant paced = last.plus(pacing.networkInterval());
+        Snapshot current = snapshot;
+        if (current == null || current.recordedAt() == null || pacing.aheadOfTheDay()) {
+            return paced;
+        }
+        Instant renewed = current.recordedAt().plus(RENEWED);
+        Instant given = last.plus(VehiclePacing.LINE_SHORTEST);
+        Instant aligned = renewed.isAfter(given) ? renewed : given;
+        return aligned.isBefore(paced) ? aligned : paced;
+    }
+
+    /** How long the snapshot's vehicles are the latest, empty when it isn't read again or is due */
+    public Optional<Duration> freshFor() {
+        if (!enabled || !pacing.networkAsked() || snapshot == null) {
+            return Optional.empty();
+        }
+        return Optional.of(Duration.between(clock.instant(), nextRead()).plus(READING)).filter(Duration::isPositive);
     }
 
     /** Asks PRIM for the whole network now; the current snapshot is kept when it fails */
@@ -113,9 +158,20 @@ public class NetworkVehicleFeed {
                 try {
                     Instant start = clock.instant();
                     attempted = start;
-                    Map<String, byte[]> lines = primRealtimeClient.getNetworkVehicleJourneys();
+                    PrimRealtimeClient.NetworkJourneys journeys = primRealtimeClient.getNetworkVehicleJourneys();
                     Instant at = clock.instant();
-                    snapshot = new Snapshot(at, Map.copyOf(lines));
+                    Instant madeAt = journeys.madeAt();
+                    Snapshot current = snapshot;
+                    if (madeAt != null && current != null && current.madeAt() != null && madeAt.isBefore(current.madeAt())) {
+                        // PRIM's servers don't all have the same answer: the vehicles would go back where they were
+                        log.info("Network vehicle journeys of {} left out: those of {} already read", madeAt, current.madeAt());
+                        return;
+                    }
+                    Map<String, byte[]> lines = journeys.lines();
+                    // Not after PRIM's answer: one of the operators' clocks is ahead
+                    Instant recordedAt = madeAt != null && journeys.recordedAt() != null && journeys.recordedAt().isAfter(madeAt)
+                        ? madeAt : journeys.recordedAt();
+                    snapshot = new Snapshot(at, Map.copyOf(lines), madeAt, recordedAt);
                     pacing.networkRead(at, lines.keySet());
                     log.info("Network vehicle journeys read in {} ms: {} lines", Duration.between(start, at).toMillis(), lines.size());
                 } catch (RuntimeException e) {

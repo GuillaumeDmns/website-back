@@ -40,6 +40,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -169,17 +170,21 @@ public class MobilityController {
 
     @GetMapping("/nearby")
     @Operation(summary = "Stop areas around a position with their lines, closest first", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<StopAreaSummary> getNearby(@RequestParam double lat, @RequestParam double lon,
+    public List<StopAreaSummary> getNearby(@Parameter(hidden = true) HttpServletResponse response,
+                                           @RequestParam double lat, @RequestParam double lon,
                                            @Parameter(description = "Meters, at most 2000") @RequestParam(defaultValue = "500") int radius,
                                            @Parameter(description = "At most 200") @RequestParam(defaultValue = "20") int limit) {
         checkPosition(lat, lon);
-        return networkService.getNearbyStopAreas(lat, lon, Math.clamp(radius, 1, MAX_RADIUS), Math.clamp(limit, 1, MAX_NEARBY));
+        List<StopAreaSummary> stops = networkService.getNearbyStopAreas(lat, lon, Math.clamp(radius, 1, MAX_RADIUS), Math.clamp(limit, 1, MAX_NEARBY));
+        Freshness.say(response, Freshness.NETWORK);
+        return stops;
     }
 
     @GetMapping("/stops")
     @Operation(summary = "Stop areas inside a box with their lines, the closest to its center when there are more than the limit",
         security = @SecurityRequirement(name = "Auth. Token"))
-    public List<StopAreaSummary> getStopAreasInBox(@RequestParam double minLat, @RequestParam double minLon,
+    public List<StopAreaSummary> getStopAreasInBox(@Parameter(hidden = true) HttpServletResponse response,
+                                                   @RequestParam double minLat, @RequestParam double minLon,
                                                    @RequestParam double maxLat, @RequestParam double maxLon,
                                                    @Parameter(description = "At most 1500") @RequestParam(defaultValue = "500") int limit) {
         checkPosition(minLat, minLon);
@@ -187,124 +192,164 @@ public class MobilityController {
         if (!(minLat <= maxLat && minLon <= maxLon && maxLat - minLat <= MAX_BOX_DEGREES && maxLon - minLon <= MAX_BOX_DEGREES)) {
             throw new CustomException("Invalid box", HttpStatus.BAD_REQUEST);
         }
-        return networkService.getStopAreasInBox(minLat, minLon, maxLat, maxLon, Math.clamp(limit, 1, MAX_IN_BOX));
+        List<StopAreaSummary> stops = networkService.getStopAreasInBox(minLat, minLon, maxLat, maxLon, Math.clamp(limit, 1, MAX_IN_BOX));
+        Freshness.say(response, Freshness.NETWORK);
+        return stops;
     }
 
     @GetMapping("/stations")
     @Operation(summary = "Every station of the metro, RER, train, tram and cable car lines, with those lines, for a map of the whole network",
         security = @SecurityRequirement(name = "Auth. Token"))
-    public List<StopAreaSummary> getStations() {
-        return networkService.getStations();
+    public List<StopAreaSummary> getStations(@Parameter(hidden = true) HttpServletResponse response) {
+        List<StopAreaSummary> stations = networkService.getStations();
+        Freshness.say(response, Freshness.NETWORK);
+        return stations;
     }
 
     @GetMapping("/line-paths")
     @Operation(summary = "Paths of every metro, RER, train, tram and cable car line, for a map of the whole network",
         security = @SecurityRequirement(name = "Auth. Token"))
-    public List<LinePaths> getGuidedLinePaths() {
-        return networkService.getGuidedLinePaths();
+    public List<LinePaths> getGuidedLinePaths(@Parameter(hidden = true) HttpServletResponse response) {
+        List<LinePaths> paths = networkService.getGuidedLinePaths();
+        Freshness.say(response, Freshness.NETWORK);
+        return paths;
     }
 
     @GetMapping("/line-paths/bus")
     @Operation(summary = "Paths of the bus lines crossing a box, cut to it", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<LinePaths> getBusPathsInBox(@RequestParam double minLat, @RequestParam double minLon,
+    public List<LinePaths> getBusPathsInBox(@Parameter(hidden = true) HttpServletResponse response,
+                                            @RequestParam double minLat, @RequestParam double minLon,
                                             @RequestParam double maxLat, @RequestParam double maxLon) {
         checkPosition(minLat, minLon);
         checkPosition(maxLat, maxLon);
         if (!(minLat <= maxLat && minLon <= maxLon && maxLat - minLat <= MAX_BUS_BOX_DEGREES && maxLon - minLon <= MAX_BUS_BOX_DEGREES)) {
             throw new CustomException("Invalid box", HttpStatus.BAD_REQUEST);
         }
-        return networkService.getBusPathsInBox(minLat, minLon, maxLat, maxLon);
+        List<LinePaths> paths = networkService.getBusPathsInBox(minLat, minLon, maxLat, maxLon);
+        Freshness.say(response, Freshness.NETWORK);
+        return paths;
     }
 
     @GetMapping("/nearby/departures")
     @Operation(summary = "Next departures of the stop areas around a position, closest first", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<StopDepartures> getNearbyDepartures(@RequestParam double lat, @RequestParam double lon,
+    public List<StopDepartures> getNearbyDepartures(@Parameter(hidden = true) HttpServletResponse response,
+                                                    @RequestParam double lat, @RequestParam double lon,
                                                     @Parameter(description = "Meters, at most 2000") @RequestParam(defaultValue = "500") int radius,
                                                     @Parameter(description = "Stop areas, at most 10") @RequestParam(defaultValue = "5") int maxStops,
                                                     @Parameter(description = "Departures per line and destination, at most 5") @RequestParam(defaultValue = "3") int limit) {
         checkPosition(lat, lon);
-        return departureService.getNearbyDepartures(lat, lon, Math.clamp(radius, 1, MAX_RADIUS), Math.clamp(maxStops, 1, 10), limit);
+        List<StopDepartures> departures = departureService.getNearbyDepartures(lat, lon, Math.clamp(radius, 1, MAX_RADIUS), Math.clamp(maxStops, 1, 10), limit);
+        Freshness.say(response, departureService.freshFor(departures));
+        return departures;
     }
 
     @GetMapping("/stops/{stopAreaId}")
     @Operation(summary = "Stop area with its lines, quays and walking connections", security = @SecurityRequirement(name = "Auth. Token"))
-    public StopAreaDetail getStopArea(@Parameter(example = "IDFM:71264") @PathVariable String stopAreaId) {
-        return networkService.getStopArea(stopAreaId).orElseThrow(() -> notFound("Stop area " + stopAreaId));
+    public StopAreaDetail getStopArea(@Parameter(hidden = true) HttpServletResponse response,
+                                      @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId) {
+        StopAreaDetail stopArea = networkService.getStopArea(stopAreaId).orElseThrow(() -> notFound("Stop area " + stopAreaId));
+        Freshness.say(response, Freshness.NETWORK);
+        return stopArea;
     }
 
     @GetMapping("/stops/{stopAreaId}/departures")
     @Operation(summary = "Next departures of a stop area, real time when available, scheduled otherwise", security = @SecurityRequirement(name = "Auth. Token"))
-    public StopDepartures getStopDepartures(@Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
+    public StopDepartures getStopDepartures(@Parameter(hidden = true) HttpServletResponse response,
+                                            @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
                                             @Parameter(description = "Only this line", example = "C01371") @RequestParam(required = false) String lineId,
                                             @Parameter(description = "Departures per line and destination, at most 5") @RequestParam(defaultValue = "3") int limit) {
-        return departureService.getDepartures(stopAreaId, lineId, limit).orElseThrow(() -> notFound("Stop area " + stopAreaId));
+        StopDepartures departures = departureService.getDepartures(stopAreaId, lineId, limit).orElseThrow(() -> notFound("Stop area " + stopAreaId));
+        Freshness.say(response, departureService.freshFor(stopAreaId));
+        return departures;
     }
 
     @GetMapping("/stops/{stopAreaId}/timetable")
     @Operation(summary = "Scheduled departures of a line from a stop area over a day, per direction", security = @SecurityRequirement(name = "Auth. Token"))
-    public Timetable getTimetable(@Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
+    public Timetable getTimetable(@Parameter(hidden = true) HttpServletResponse response,
+                                  @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
                                   @Parameter(example = "C01742") @RequestParam String lineId,
                                   @Parameter(description = "Service day, today by default (departures after midnight belong to the day before)")
                                   @RequestParam(required = false) LocalDate date) {
         LocalDate day = date == null ? LocalDate.now(ParisTime.ZONE) : date;
-        return timetableService.getTimetable(stopAreaId, lineId, day)
+        Timetable timetable = timetableService.getTimetable(stopAreaId, lineId, day)
             .orElseThrow(() -> notFound("Stop area " + stopAreaId + " or line " + lineId));
+        Freshness.say(response, Freshness.NETWORK);
+        return timetable;
     }
 
     @GetMapping("/stops/{stopAreaId}/service-hours")
     @Operation(summary = "First and last scheduled departures of each line leaving a stop area over a day, and their frequency per period of the day",
         security = @SecurityRequirement(name = "Auth. Token"))
-    public StopServiceHours getStopServiceHours(@Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
+    public StopServiceHours getStopServiceHours(@Parameter(hidden = true) HttpServletResponse response,
+                                                @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
                                                 @Parameter(description = "Service day, the one running now by default (until 3:00, the day before: departures after midnight belong to it)")
                                                 @RequestParam(required = false) LocalDate date) {
-        return serviceHoursService.getStopServiceHours(stopAreaId, serviceDay(date)).orElseThrow(() -> notFound("Stop area " + stopAreaId));
+        StopServiceHours hours = serviceHoursService.getStopServiceHours(stopAreaId, serviceDay(date)).orElseThrow(() -> notFound("Stop area " + stopAreaId));
+        Freshness.say(response, Freshness.NETWORK);
+        return hours;
     }
 
     @GetMapping("/bikes/stations")
     @Operation(summary = "Vélib stations inside a box with their available bikes and docks (at most 300)", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<BikeStation> getBikeStations(@RequestParam double minLat, @RequestParam double minLon,
+    public List<BikeStation> getBikeStations(@Parameter(hidden = true) HttpServletResponse response,
+                                             @RequestParam double minLat, @RequestParam double minLon,
                                              @RequestParam double maxLat, @RequestParam double maxLon) {
         checkPosition(minLat, minLon);
         checkPosition(maxLat, maxLon);
-        return bikeService.getStations(minLat, minLon, maxLat, maxLon);
+        List<BikeStation> stations = bikeService.getStations(minLat, minLon, maxLat, maxLon);
+        Freshness.say(response, bikeService.freshFor());
+        return stations;
     }
 
     @GetMapping("/bikes/nearby")
     @Operation(summary = "Vélib stations around a position, closest first", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<BikeStation> getNearbyBikeStations(@RequestParam double lat, @RequestParam double lon,
+    public List<BikeStation> getNearbyBikeStations(@Parameter(hidden = true) HttpServletResponse response,
+                                                   @RequestParam double lat, @RequestParam double lon,
                                                    @Parameter(description = "Meters, at most 2000") @RequestParam(defaultValue = "500") int radius,
                                                    @Parameter(description = "At most 20") @RequestParam(defaultValue = "5") int limit) {
         checkPosition(lat, lon);
-        return bikeService.getNearby(lat, lon, Math.clamp(radius, 1, MAX_RADIUS), Math.clamp(limit, 1, 20));
+        List<BikeStation> stations = bikeService.getNearby(lat, lon, Math.clamp(radius, 1, MAX_RADIUS), Math.clamp(limit, 1, 20));
+        Freshness.say(response, bikeService.freshFor());
+        return stations;
     }
 
     @GetMapping("/lines/{lineId}")
     @Operation(summary = "Line with its ordered stops and drawn path, per direction and branch", security = @SecurityRequirement(name = "Auth. Token"))
-    public LineDetail getLine(@Parameter(example = "C01371") @PathVariable String lineId) {
-        return networkService.getLineDetail(lineId).orElseThrow(() -> notFound("Line " + lineId));
+    public LineDetail getLine(@Parameter(hidden = true) HttpServletResponse response,
+                              @Parameter(example = "C01371") @PathVariable String lineId) {
+        LineDetail line = networkService.getLineDetail(lineId).orElseThrow(() -> notFound("Line " + lineId));
+        Freshness.say(response, Freshness.NETWORK);
+        return line;
     }
 
     @GetMapping("/lines/{lineId}/service-hours")
     @Operation(summary = "First and last scheduled departures of each direction of a line over a day (at its busiest stop), and its frequency per period of the day",
         security = @SecurityRequirement(name = "Auth. Token"))
-    public LineServiceHours getLineServiceHours(@Parameter(example = "C01371") @PathVariable String lineId,
+    public LineServiceHours getLineServiceHours(@Parameter(hidden = true) HttpServletResponse response,
+                                                @Parameter(example = "C01371") @PathVariable String lineId,
                                                 @Parameter(description = "Service day, the one running now by default (until 3:00, the day before: departures after midnight belong to it)")
                                                 @RequestParam(required = false) LocalDate date) {
-        return serviceHoursService.getLineServiceHours(lineId, serviceDay(date)).orElseThrow(() -> notFound("Line " + lineId));
+        LineServiceHours hours = serviceHoursService.getLineServiceHours(lineId, serviceDay(date)).orElseThrow(() -> notFound("Line " + lineId));
+        Freshness.say(response, Freshness.NETWORK);
+        return hours;
     }
 
     @GetMapping("/lines/{lineId}/vehicles")
     @Operation(summary = "Vehicles of a line between two stops of its branches (directions/branches of GET /lines/{id}), from real time", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<Vehicle> getLineVehicles(@Parameter(example = "C01371") @PathVariable String lineId) {
+    public List<Vehicle> getLineVehicles(@Parameter(hidden = true) HttpServletResponse response,
+                                         @Parameter(example = "C01371") @PathVariable String lineId) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
-        return vehicleService.getVehiclesWithStops(lineId);
+        List<Vehicle> vehicles = vehicleService.getVehiclesWithStops(lineId);
+        Freshness.say(response, vehicleService.freshFor(lineId));
+        return vehicles;
     }
 
     @GetMapping("/lines/{lineId}/run")
     @Operation(summary = "A vehicle journey of a line, whole: the stops it already served with their measured times, its next ones, and where it is (real time: "
         + "the line's vehicles' data, never a request of its own). Found by vehicle id, else by train number, else by scheduled time at a stop (a departure of its board)",
         security = @SecurityRequirement(name = "Auth. Token"))
-    public VehicleRun getLineRun(@Parameter(example = "C01740") @PathVariable String lineId,
+    public VehicleRun getLineRun(@Parameter(hidden = true) HttpServletResponse response,
+                                 @Parameter(example = "C01740") @PathVariable String lineId,
                                  @Parameter(description = "Id of a vehicle of GET /lines/{id}/vehicles") @RequestParam(required = false) String vehicle,
                                  @Parameter(description = "Stop area of the departure", example = "IDFM:72124") @RequestParam(required = false) String stop,
                                  @Parameter(description = "Train number of the departure") @RequestParam(required = false) String trainNumber,
@@ -313,21 +358,27 @@ public class MobilityController {
         if (vehicle == null && trainNumber == null && (stop == null || aimed == null)) {
             throw new CustomException("vehicle, trainNumber, or stop and aimed are needed", HttpStatus.BAD_REQUEST);
         }
-        return vehicleService.getRun(lineId, vehicle, stop, trainNumber, aimed).orElseThrow(() -> notFound("Vehicle journey"));
+        VehicleRun run = vehicleService.getRun(lineId, vehicle, stop, trainNumber, aimed).orElseThrow(() -> notFound("Vehicle journey"));
+        Freshness.say(response, vehicleService.freshFor(lineId));
+        return run;
     }
 
     @GetMapping("/lines/{lineId}/departed")
-    @Operation(summary = "Vehicles of a line measured leaving a stop area in the last half hour, the last one first (real time, from the network snapshot only: empty without it)",
+    @Operation(summary = "Vehicles of a line measured leaving a stop area in the last half hour, the last one first (from the real time of its vehicles)",
         security = @SecurityRequirement(name = "Auth. Token"))
-    public List<DepartedRide> getLineDeparted(@Parameter(example = "C01740") @PathVariable String lineId,
+    public List<DepartedRide> getLineDeparted(@Parameter(hidden = true) HttpServletResponse response,
+                                              @Parameter(example = "C01740") @PathVariable String lineId,
                                               @Parameter(description = "Stop area", example = "IDFM:72124") @RequestParam String from) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
-        return vehicleService.getDeparted(lineId, from);
+        List<DepartedRide> departed = vehicleService.getDeparted(lineId, from);
+        Freshness.say(response, vehicleService.freshFor(lineId));
+        return departed;
     }
 
     @GetMapping("/lines/{lineId}/rides")
     @Operation(summary = "Next departures of a line from a stop area that stop at a further one, with their arrival there", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<Ride> getLineRides(@Parameter(example = "C01740") @PathVariable String lineId,
+    public List<Ride> getLineRides(@Parameter(hidden = true) HttpServletResponse response,
+                                   @Parameter(example = "C01740") @PathVariable String lineId,
                                    @Parameter(description = "Boarding stop area", example = "IDFM:72124") @RequestParam String from,
                                    @Parameter(description = "Alighting stop area", example = "IDFM:71370") @RequestParam String to,
                                    @Parameter(description = "Departures from then on (arrival at a connection), now by default; the 10 minutes before are kept")
@@ -337,7 +388,9 @@ public class MobilityController {
         if (after != null && after.isAfter(Instant.now().plus(Duration.ofHours(12)))) {
             throw new CustomException("after must be within 12 hours", HttpStatus.BAD_REQUEST);
         }
-        return rideService.getRides(lineId, from, to, after, limit);
+        List<Ride> rides = rideService.getRides(lineId, from, to, after, limit);
+        Freshness.say(response, departureService.freshFor(from));
+        return rides;
     }
 
     @GetMapping("/lines/{lineId}/rides/span")
@@ -352,35 +405,49 @@ public class MobilityController {
 
     @GetMapping("/lines/{lineId}/disruptions")
     @Operation(summary = "Active and upcoming (within a week) disruptions of a line", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<Disruption> getLineDisruptions(@Parameter(example = "C01371") @PathVariable String lineId) {
+    public List<Disruption> getLineDisruptions(@Parameter(hidden = true) HttpServletResponse response,
+                                               @Parameter(example = "C01371") @PathVariable String lineId) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
-        return trafficService.getLineDisruptions(lineId);
+        List<Disruption> disruptions = trafficService.getLineDisruptions(lineId);
+        Freshness.say(response, trafficService.freshFor());
+        return disruptions;
     }
 
     @GetMapping("/lines/{lineId}/closed-stops")
     @Operation(summary = "Stop areas the line doesn't serve now (station closed, stops not served: blocking disruptions)", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<String> getLineClosedStops(@Parameter(example = "C01371") @PathVariable String lineId) {
+    public List<String> getLineClosedStops(@Parameter(hidden = true) HttpServletResponse response,
+                                           @Parameter(example = "C01371") @PathVariable String lineId) {
         networkService.getLine(lineId).orElseThrow(() -> notFound("Line " + lineId));
-        return trafficService.getClosedStops(lineId).stream().sorted().toList();
+        List<String> closed = trafficService.getClosedStops(lineId).stream().sorted().toList();
+        Freshness.say(response, trafficService.freshFor());
+        return closed;
     }
 
     @GetMapping("/stops/{stopAreaId}/closed-lines")
     @Operation(summary = "Lines that don't stop at the stop area now (station closed, stops not served: blocking disruptions)", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<String> getStopClosedLines(@Parameter(example = "IDFM:71264") @PathVariable String stopAreaId) {
+    public List<String> getStopClosedLines(@Parameter(hidden = true) HttpServletResponse response,
+                                           @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId) {
         networkService.getStopArea(stopAreaId).orElseThrow(() -> notFound("Stop area " + stopAreaId));
-        return trafficService.getClosedLines(stopAreaId).stream().sorted().toList();
+        List<String> closed = trafficService.getClosedLines(stopAreaId).stream().sorted().toList();
+        Freshness.say(response, trafficService.freshFor());
+        return closed;
     }
 
     @GetMapping("/stops/{stopAreaId}/disruptions")
     @Operation(summary = "Disruptions of a stop area (elevators, stop not served...) and active disruptions of its lines", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<Disruption> getStopDisruptions(@Parameter(example = "IDFM:71264") @PathVariable String stopAreaId) {
-        return trafficService.getStopDisruptions(networkService.getStopArea(stopAreaId).orElseThrow(() -> notFound("Stop area " + stopAreaId)));
+    public List<Disruption> getStopDisruptions(@Parameter(hidden = true) HttpServletResponse response,
+                                               @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId) {
+        List<Disruption> disruptions = trafficService.getStopDisruptions(networkService.getStopArea(stopAreaId).orElseThrow(() -> notFound("Stop area " + stopAreaId)));
+        Freshness.say(response, trafficService.freshFor());
+        return disruptions;
     }
 
     @GetMapping("/traffic")
     @Operation(summary = "Traffic state of the metro, RER, Transilien and tram lines, and of every other disrupted line", security = @SecurityRequirement(name = "Auth. Token"))
-    public List<LineTraffic> getTraffic() {
-        return trafficService.getTraffic();
+    public List<LineTraffic> getTraffic(@Parameter(hidden = true) HttpServletResponse response) {
+        List<LineTraffic> traffic = trafficService.getTraffic();
+        Freshness.say(response, trafficService.freshFor());
+        return traffic;
     }
 
     /** [date], else the service day running now in Paris (the day before until 3:00, its last trips may still run) */

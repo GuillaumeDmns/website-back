@@ -26,7 +26,33 @@ class PrimRealtimeClientTest {
     }
 
     private static Map<String, byte[]> split(String answer) {
+        return read(answer).lines();
+    }
+
+    private static PrimRealtimeClient.NetworkJourneys read(String answer) {
         return PrimRealtimeClient.splitByLine(new ByteArrayInputStream(answer.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void readsWhenTheNetworkWasAnsweredAndRenewed() {
+        String answer = SiriJson.estimatedTimetable(List.of(journey("M1-1", "C01371"), journey("M1-2", "C01371")))
+            .replaceFirst("\\{\"EstimatedTimetableDelivery\"", "{\"ResponseTimestamp\":\"2026-12-12T17:51:24.068Z\",\"EstimatedTimetableDelivery\"")
+            .replace("{\"value\":\"M1-1\"}", "{\"value\":\"M1-1\"},\"RecordedAtTime\":\"2026-12-12T17:50:57.000Z\"")
+            .replace("{\"value\":\"M1-2\"}", "{\"value\":\"M1-2\"},\"RecordedAtTime\":\"2026-12-12T17:51:01.023Z\"");
+
+        PrimRealtimeClient.NetworkJourneys journeys = read(answer);
+
+        assertThat(journeys.madeAt()).isEqualTo(Instant.parse("2026-12-12T17:51:24.068Z"));
+        assertThat(journeys.recordedAt()).isEqualTo(Instant.parse("2026-12-12T17:51:01.023Z"));
+        assertThat(journeys.lines()).containsOnlyKeys("C01371");
+    }
+
+    @Test
+    void saysNothingOfWhenWithoutDates() {
+        PrimRealtimeClient.NetworkJourneys journeys = read(SiriJson.estimatedTimetable(List.of(journey("M1-1", "C01371"))));
+
+        assertThat(journeys.madeAt()).isNull();
+        assertThat(journeys.recordedAt()).isNull();
     }
 
     @Test

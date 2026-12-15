@@ -17,12 +17,14 @@ import com.gdamiens.website.controller.object.v2.StopAreaDetail;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.utils.ParisTime;
+import com.gdamiens.website.utils.Refreshed;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -41,8 +43,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -60,11 +60,27 @@ public class TrafficService {
 
     private static final Logger log = LoggerFactory.getLogger(TrafficService.class);
 
-    /** At most 480 calls a day, while the app is used: IDFM's messages change a few times an hour */
-    private static final Duration TRAFFIC_MAX_AGE = Duration.ofMinutes(3);
+    /**
+     * PRIM publishes the traffic anew every minute ({@code lastUpdatedDate}), and gives it a few seconds later (4 to 7
+     * measured on 12 December 2026): asked again then, at most 1 440 calls a day while the app is used, 8 % of the quota
+     */
+    private static final Duration TRAFFIC_PERIOD = Duration.ofSeconds(60);
+
+    private static final Duration TRAFFIC_DELAY = Duration.ofSeconds(8);
+
+    /** Never asked again sooner, should PRIM be late to publish (or its clock off) */
+    private static final Duration TRAFFIC_SHORTEST = Duration.ofSeconds(20);
+
+    /** Nobody asked for this long: the next request waits for the traffic of now rather than showing that one */
+    private static final Duration TRAFFIC_TOO_OLD = Duration.ofMinutes(3);
+
+    /** PRIM answers in 0.1 to 0.3 s: the new traffic is worth that much waiting, the previous one given past it */
+    private static final Duration TRAFFIC_PATIENCE = Duration.ofMillis(700);
 
     /** The elevator data change a few times a day */
     private static final Duration ELEVATORS_MAX_AGE = Duration.ofHours(1);
+
+    private static final Duration ELEVATORS_TOO_OLD = Duration.ofHours(3);
 
     /** Without elevator data (source down at startup), tried again after this long */
     private static final Duration ELEVATORS_RETRY = Duration.ofMinutes(5);
@@ -130,17 +146,31 @@ public class TrafficService {
                 return networkService.getLine(lineId).map(LineSummary::name);
             }
         };
-        this.traffic = new Refreshed<>("traffic", TRAFFIC_MAX_AGE, () -> tasks.run("traffic", () -> {
+        this.traffic = new Refreshed<>("traffic", TRAFFIC_PATIENCE, TRAFFIC_TOO_OLD, () -> tasks.run("traffic", () -> {
             Snapshot loaded = parse(disruptionsClient.getDisruptions(), stops, Instant.now());
             log.info("Loaded {} disruptions on {} lines and {} stop areas", loaded.disruptionCount(), loaded.lineDisruptions().size(),
                 loaded.stopDisruptions().size());
             return loaded;
-        }), null);
-        this.elevators = new Refreshed<>("elevators", ELEVATORS_MAX_AGE, () -> tasks.run("elevators", () -> {
+        }), loaded -> goodFor(loaded.publishedAt(), Instant.now()), Clock.systemUTC());
+        this.elevators = new Refreshed<>("elevators", Duration.ZERO, ELEVATORS_TOO_OLD, () -> tasks.run("elevators", () -> {
             Map<String, List<Disruption>> loaded = parseElevators(elevatorClient.getElevators());
             log.info("{} elevators out of order in {} stop areas", loaded.values().stream().mapToInt(List::size).sum(), loaded.size());
             return loaded;
-        }), Map.of());
+        }), loaded -> ELEVATORS_MAX_AGE, Clock.systemUTC()).withFallback(Map.of(), ELEVATORS_RETRY);
+    }
+
+    /** How long the traffic published at [publishedAt] (null when it doesn't say) is the latest PRIM gives */
+    static Duration goodFor(Instant publishedAt, Instant now) {
+        if (publishedAt == null) {
+            return TRAFFIC_PERIOD;
+        }
+        Duration left = Duration.between(now, publishedAt.plus(TRAFFIC_PERIOD).plus(TRAFFIC_DELAY));
+        return left.compareTo(TRAFFIC_SHORTEST) < 0 ? TRAFFIC_SHORTEST : left.compareTo(TRAFFIC_PERIOD) > 0 ? TRAFFIC_PERIOD : left;
+    }
+
+    /** How long the traffic last fetched is still the latest, for the apps to ask again then */
+    public Optional<Duration> freshFor() {
+        return traffic.goodFor();
     }
 
     /**
@@ -214,7 +244,7 @@ public class TrafficService {
      */
     public Set<String> getClosedStops(String lineId) {
         try {
-            return traffic.get().closedStops().getOrDefault(lineId, Set.of());
+            return traffic.getAtOnce().closedStops().getOrDefault(lineId, Set.of());
         } catch (RuntimeException e) {
             log.info("No closed stops for line {}: {}", lineId, e.getMessage());
             return Set.of();
@@ -518,7 +548,16 @@ public class TrafficService {
                 }
             }
         }
-        return new Snapshot(lineDisruptions, stopDisruptions, lineStopDisruptions, closedStops, citedStopAreas, count);
+        return new Snapshot(lineDisruptions, stopDisruptions, lineStopDisruptions, closedStops, citedStopAreas, count,
+            publishedAt(response.path("lastUpdatedDate").asString(null)));
+    }
+
+    private static Instant publishedAt(String date) {
+        try {
+            return date == null ? null : Instant.parse(date);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     /** {@code line:IDFM:C01371} → {@code C01371} */
@@ -709,10 +748,11 @@ public class TrafficService {
      * @param lineStopDisruptions per line, the disruptions of its stop points that are not on the line itself
      * @param closedStops         per line, the stop areas it doesn't serve now (see {@link #getClosedStops})
      * @param citedStopAreas      per disruption, the stop areas whose quays it cites
+     * @param publishedAt         when PRIM published it ({@code lastUpdatedDate}), null when it doesn't say
      */
     record Snapshot(Map<String, List<Disruption>> lineDisruptions, Map<String, List<Disruption>> stopDisruptions,
                     Map<String, List<Disruption>> lineStopDisruptions, Map<String, Set<String>> closedStops,
-                    Map<String, Set<String>> citedStopAreas, int disruptionCount) {
+                    Map<String, Set<String>> citedStopAreas, int disruptionCount, Instant publishedAt) {
 
         /** The stop areas a disruption cites at their quays, none for a line's or network's alone */
         Set<String> citedBy(String disruptionId) {
@@ -729,95 +769,6 @@ public class TrafficService {
 
         List<Disruption> forStopArea(String stopAreaId) {
             return stopDisruptions.getOrDefault(stopAreaId, List.of());
-        }
-    }
-
-    /**
-     * A value loaded on the first request, then reloaded in the background by the first request that finds it older
-     * than [maxAge]. A failed reload keeps the previous value. With a [fallback], a failed first load gives it for
-     * {@link #ELEVATORS_RETRY} instead of failing the request.
-     */
-    private static final class Refreshed<T> {
-
-        private record Loaded<T>(T value, Instant at, Instant expiresAt) {
-        }
-
-        private final String name;
-
-        private final Duration maxAge;
-
-        private final Supplier<T> loader;
-
-        private final T fallback;
-
-        private final AtomicBoolean refreshing = new AtomicBoolean();
-
-        private volatile Loaded<T> loaded;
-
-        Refreshed(String name, Duration maxAge, Supplier<T> loader, T fallback) {
-            this.name = name;
-            this.maxAge = maxAge;
-            this.loader = loader;
-            this.fallback = fallback;
-        }
-
-        T get() {
-            Loaded<T> current = loaded;
-            if (current == null) {
-                synchronized (this) {
-                    if (loaded == null) {
-                        loaded = firstLoad();
-                    }
-                    return loaded.value();
-                }
-            }
-            if (current.expiresAt().isBefore(Instant.now()) && refreshing.compareAndSet(false, true)) {
-                Thread.ofVirtual().name(name + "-refresh").start(() -> {
-                    try {
-                        loaded = load();
-                    } catch (RuntimeException e) {
-                        log.warn("{} refresh failed, keeping the data of {}", name, current.at(), e);
-                    } finally {
-                        refreshing.set(false);
-                    }
-                });
-            }
-            return current.value();
-        }
-
-        /** Loads it now, keeping the previous value on failure */
-        synchronized Instant reload() {
-            Loaded<T> reloaded = load();
-            loaded = reloaded;
-            return reloaded.at();
-        }
-
-        /** The value loaded last, without loading nor refreshing it */
-        Optional<T> peek() {
-            return Optional.ofNullable(loaded).map(Loaded::value);
-        }
-
-        Optional<Instant> loadedAt() {
-            return Optional.ofNullable(loaded).map(Loaded::at);
-        }
-
-        private Loaded<T> firstLoad() {
-            try {
-                return load();
-            } catch (RuntimeException e) {
-                if (fallback == null) {
-                    throw e;
-                }
-                log.warn("{} unavailable, tried again in {}", name, ELEVATORS_RETRY, e);
-                Instant now = Instant.now();
-                return new Loaded<>(fallback, now, now.plus(ELEVATORS_RETRY));
-            }
-        }
-
-        private Loaded<T> load() {
-            T value = loader.get();
-            Instant now = Instant.now();
-            return new Loaded<>(value, now, now.plus(maxAge));
         }
     }
 }

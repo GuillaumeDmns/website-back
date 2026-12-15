@@ -19,6 +19,7 @@ import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.support.Fixtures;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
@@ -383,6 +384,19 @@ class TrafficServiceTest {
             mock(NetworkRepository.class), new TaskJournal(java.time.Clock.systemUTC()));
 
         assertThat(service.getClosedStops("C02000")).isEmpty();
+    }
+
+    @Test
+    void theTrafficIsGoodUntilPrimPublishesItAgain() {
+        // Published at 17:58:16 every minute, given a few seconds later
+        Instant published = Instant.parse("2026-12-12T17:58:16Z");
+
+        assertThat(TrafficService.goodFor(published, published.plusSeconds(8))).isEqualTo(Duration.ofSeconds(60));
+        assertThat(TrafficService.goodFor(published, published.plusSeconds(40))).isEqualTo(Duration.ofSeconds(28));
+        // PRIM late to publish: not asked at each request
+        assertThat(TrafficService.goodFor(published, published.plusSeconds(300))).isEqualTo(Duration.ofSeconds(20));
+        assertThat(TrafficService.goodFor(null, published)).isEqualTo(Duration.ofSeconds(60));
+        assertThat(snapshot.publishedAt()).isEqualTo(Instant.parse("2026-10-10T06:00:00Z"));
     }
 
     @Test
