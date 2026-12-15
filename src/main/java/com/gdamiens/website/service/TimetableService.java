@@ -8,6 +8,7 @@ import com.gdamiens.website.controller.object.v2.TimetableDirection;
 import com.gdamiens.website.controller.object.v2.TimetableEntry;
 import com.gdamiens.website.model.IDFMRoute;
 import com.gdamiens.website.repository.NetworkRepository;
+import com.gdamiens.website.repository.NetworkRepository.StopTimetableRow;
 import com.gdamiens.website.repository.NetworkRepository.TimetableRow;
 import com.gdamiens.website.utils.TtlCache;
 import org.springframework.context.event.EventListener;
@@ -72,10 +73,29 @@ public class TimetableService {
      * {@link #getTimetable} with the key of each direction, to tell the same direction on two days
      */
     public Optional<KeyedTimetable> getKeyedTimetable(String stopAreaId, String lineId, LocalDate date) {
-        return cache.get(new Key(stopAreaId, lineId, date), this::load);
+        return cache.get(new Key(stopAreaId, lineId, date),
+            key -> load(key, networkRepository.findTimetable(key.stopAreaId(), IDFMRoute.toRouteId(key.lineId()), key.date())));
     }
 
-    private Optional<KeyedTimetable> load(Key key) {
+    /**
+     * {@link #getKeyedTimetable} of each of the lines over {@code days} service days from {@code date}, read at once
+     *
+     * @return per line, its timetable of each day
+     */
+    public Map<String, List<Optional<KeyedTimetable>>> getKeyedTimetables(String stopAreaId, List<String> lineIds, LocalDate date, int days) {
+        Map<Key, List<TimetableRow>> rows = networkRepository.findTimetables(stopAreaId, date, days).stream()
+            .collect(Collectors.groupingBy(row -> new Key(stopAreaId, IDFMRoute.toLineId(row.routeId()), row.date()),
+                Collectors.mapping(StopTimetableRow::row, Collectors.toList())));
+        Map<String, List<Optional<KeyedTimetable>>> timetables = new LinkedHashMap<>();
+        for (String lineId : lineIds) {
+            timetables.put(lineId, date.datesUntil(date.plusDays(days))
+                .map(day -> cache.get(new Key(stopAreaId, lineId, day), key -> load(key, rows.getOrDefault(key, List.of()))))
+                .toList());
+        }
+        return timetables;
+    }
+
+    private Optional<KeyedTimetable> load(Key key, List<TimetableRow> departures) {
         Optional<StopAreaSummary> stop = networkService.getStopAreaSummary(key.stopAreaId());
         Optional<LineSummary> line = networkService.getLine(key.lineId());
         if (stop.isEmpty() || line.isEmpty()) {
@@ -89,7 +109,7 @@ public class TimetableService {
         // The GTFS sometimes lists a train under several calendars active the same day: once per time and destination
         // (two trains may still leave the same minute, e.g. a direct one and a stopping one)
         Set<String> seen = new HashSet<>();
-        for (TimetableRow row : networkRepository.findTimetable(key.stopAreaId(), IDFMRoute.toRouteId(key.lineId()), key.date())) {
+        for (TimetableRow row : departures) {
             if (!key.stopAreaId().equals(row.terminusId()) && seen.add(row.departureSeconds() + "|" + row.terminusId())) {
                 int direction = Optional.ofNullable(directionOf.get(row.terminusId()))
                     .orElse(100 + Optional.ofNullable(row.directionId()).map(Short::intValue).orElse(0));

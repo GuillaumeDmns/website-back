@@ -612,6 +612,55 @@ public class NetworkRepository {
             (rs, i) -> new TimetableRow(getShort(rs, 1), rs.getInt(2), rs.getString(3), rs.getString(4), rs.getString(5)));
     }
 
+    /** A {@link TimetableRow} of a route on a service day */
+    public record StopTimetableRow(LocalDate date, String routeId, TimetableRow row) {}
+
+    /**
+     * {@link #findTimetable} of every route of the stop area, over {@code days} service days from {@code date}. Most of
+     * the work is reading the stop's calls, of every route and day whatever is asked: done once here, instead of once per
+     * route and day.
+     */
+    @Transactional(readOnly = true)
+    public List<StopTimetableRow> findTimetables(String stopAreaId, LocalDate date, int days) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+            .addValue("id", stopAreaId).addValue("date", date).addValue("last", date.plusDays(days - 1L));
+        jdbc.getJdbcTemplate().execute("SET LOCAL jit = off");
+
+        return jdbc.query("""
+                WITH days AS (
+                  SELECT d::date AS date FROM generate_series(CAST(:date AS date), CAST(:last AS date), interval '1 day') d
+                ), active AS (
+                  SELECT d.date, c.service_id FROM days d JOIN gtfs.calendar c ON d.date BETWEEN c.start_date AND c.end_date
+                    AND (ARRAY[c.monday, c.tuesday, c.wednesday, c.thursday, c.friday, c.saturday, c.sunday])[extract(isodow FROM d.date)::int]
+                  UNION
+                  SELECT date, service_id FROM gtfs.calendar_dates WHERE date BETWEEN :date AND :last AND exception_type = 1
+                  EXCEPT
+                  SELECT date, service_id FROM gtfs.calendar_dates WHERE date BETWEEN :date AND :last AND exception_type = 2
+                ), calls AS MATERIALIZED (
+                  SELECT a.date, t.route_id, t.trip_id, t.direction_id, extract(epoch FROM st.departure_time)::int AS departure,
+                         coalesce(st.stop_headsign, t.trip_headsign) AS headsign
+                  FROM gtfs.stops q
+                  JOIN gtfs.stop_times st ON st.stop_id = q.stop_id AND coalesce(st.pickup_type, 0) <> 1
+                  JOIN gtfs.trips t ON t.trip_id = st.trip_id
+                  JOIN active a ON a.service_id = t.service_id
+                  WHERE q.parent_station = :id
+                ), termini AS MATERIALIZED (
+                  SELECT trips.trip_id, last.id, last.name
+                  FROM (SELECT DISTINCT trip_id FROM calls) trips
+                  CROSS JOIN LATERAL (
+                    SELECT coalesce(p.stop_id, lq.stop_id) AS id, coalesce(p.stop_name, lq.stop_name) AS name
+                    FROM gtfs.stop_times l JOIN gtfs.stops lq ON lq.stop_id = l.stop_id LEFT JOIN gtfs.stops p ON p.stop_id = lq.parent_station
+                    WHERE l.trip_id = trips.trip_id ORDER BY l.stop_sequence DESC LIMIT 1
+                  ) last
+                )
+                SELECT DISTINCT c.date, c.route_id, c.direction_id, c.departure, c.headsign, last.id, last.name
+                FROM calls c JOIN termini last ON last.trip_id = c.trip_id
+                ORDER BY c.departure""",
+            params,
+            (rs, i) -> new StopTimetableRow(rs.getObject(1, LocalDate.class), rs.getString(2),
+                new TimetableRow(getShort(rs, 3), rs.getInt(4), rs.getString(5), rs.getString(6), rs.getString(7))));
+    }
+
     /**
      * Every call of the route's trips running on the service day {@code date} (times may go past 24:00), at their
      * stop areas, trip by trip in the order of each trip

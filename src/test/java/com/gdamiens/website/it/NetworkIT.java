@@ -1,21 +1,31 @@
 package com.gdamiens.website.it;
 
+import com.gdamiens.website.repository.NetworkRepository;
+import com.gdamiens.website.repository.NetworkRepository.StopTimetableRow;
+import com.gdamiens.website.repository.NetworkRepository.TimetableRow;
 import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.FakeServer.Response;
 import com.gdamiens.website.support.IntegrationTest;
 import com.gdamiens.website.support.MiniGtfs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 /** Network data read from the imported GTFS: stops, lines, branches, timetables, search, Vélib */
 class NetworkIT extends IntegrationTest {
+
+    @Autowired
+    private NetworkRepository networkRepository;
 
     private Api user;
 
@@ -234,6 +244,22 @@ class NetworkIT extends IntegrationTest {
             // The last ones leave after midnight, on the same service day
             assertThat(Instant.parse(direction.path("departures").path(84 + 42 + 20).path("time").asString()))
                 .isAfter(Instant.parse("2026-10-12T22:00:00Z"));
+        });
+    }
+
+    @Test
+    void readsTheTimetablesOfAStopAtOnceAsOneByOne() {
+        LocalDate date = LocalDate.of(2026, 10, 12);
+        Map<LocalDate, Map<String, List<TimetableRow>>> atOnce = networkRepository.findTimetables("IDFM:70001", date, 2).stream()
+            .collect(Collectors.groupingBy(StopTimetableRow::date,
+                Collectors.groupingBy(StopTimetableRow::routeId, Collectors.mapping(StopTimetableRow::row, Collectors.toList()))));
+
+        assertThat(atOnce).containsOnlyKeys(date, date.plusDays(1));
+        atOnce.forEach((day, routes) -> {
+            assertThat(routes).containsKeys("IDFM:C01371", "IDFM:C01742");
+            routes.forEach((routeId, rows) -> assertThat(rows)
+                .containsExactlyInAnyOrderElementsOf(networkRepository.findTimetable("IDFM:70001", routeId, day))
+                .extracting(TimetableRow::departureSeconds).isSorted());
         });
     }
 

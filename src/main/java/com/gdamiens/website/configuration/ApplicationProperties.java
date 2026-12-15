@@ -439,11 +439,25 @@ public class ApplicationProperties {
     public static class Vehicles {
 
         /**
-         * The whole network's journeys asked at once while lines are watched ({@code NetworkVehicleFeed}), each line
-         * asked alone otherwise. Off on the development machine: it shares the production's PRIM key, and two
+         * The whole network's journeys asked at once while several lines are watched ({@code NetworkVehicleFeed}), each
+         * line asked alone otherwise. Off on the development machine: it shares the production's PRIM key, and two
          * network feeds would use up the day's estimated-timetable quota
          */
         private boolean networkFeed = true;
+
+        /**
+         * Share of the estimated-timetable quota {@code VehiclePacing} spreads over this server's day: 1 in production,
+         * less on the development machine, whose requests are taken from the production's
+         */
+        private double quotaShare = 1;
+
+        public double getQuotaShare() {
+            return quotaShare;
+        }
+
+        public void setQuotaShare(double quotaShare) {
+            this.quotaShare = quotaShare;
+        }
 
         public boolean isNetworkFeed() {
             return networkFeed;

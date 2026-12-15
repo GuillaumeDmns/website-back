@@ -2,6 +2,7 @@ package com.gdamiens.website.utils;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -9,8 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 /**
- * Small in-memory cache whose entries expire after a fixed duration. Concurrent requests for the same missing key
- * share a single load; failed loads are not cached.
+ * Small in-memory cache whose entries expire after a fixed duration, or when the value itself says something new is to
+ * be had ({@link #getRenewed}). Concurrent requests for the same missing key share a single load; failed loads are not
+ * cached.
  */
 public class TtlCache<K, V> {
 
@@ -34,6 +36,28 @@ public class TtlCache<K, V> {
      *            value older than that may already be gone)
      */
     public V get(K key, Function<K, V> loader, Duration ttl) {
+        return get(key, loader, ttl, value -> this.ttl);
+    }
+
+    /**
+     * @param goodFor how long a value just loaded is good for, at most the cache's own duration: its source's data are
+     *                renewed on their own rhythm, asked again as they are rather than a fixed time after they were read
+     */
+    public V getRenewed(K key, Function<K, V> loader, Function<V, Duration> goodFor) {
+        return get(key, loader, ttl, goodFor);
+    }
+
+    /** How long the value kept for [key] is still good for, empty when there is none or it has expired */
+    public Optional<Duration> goodFor(K key) {
+        Entry<V> entry = entries.get(key);
+        long now = System.nanoTime();
+        if (entry == null || !entry.value.isDone() || entry.isExpired(now, ttl)) {
+            return Optional.empty();
+        }
+        return Optional.of(Duration.ofNanos(Math.min(entry.createdAt + ttl.toNanos(), entry.renewedAt) - now));
+    }
+
+    private V get(K key, Function<K, V> loader, Duration ttl, Function<V, Duration> goodFor) {
         long now = System.nanoTime();
         Entry<V> entry = entries.compute(key, (k, existing) ->
             existing != null && !existing.isExpired(now, ttl) ? existing : new Entry<>(new CompletableFuture<>(), now));
@@ -43,7 +67,9 @@ public class TtlCache<K, V> {
         }
 
         try {
-            entry.value.complete(loader.apply(key));
+            V loaded = loader.apply(key);
+            entry.renewedAt = System.nanoTime() + goodFor.apply(loaded).toNanos();
+            entry.value.complete(loaded);
         } catch (RuntimeException e) {
             entries.remove(key, entry);
             entry.value.completeExceptionally(e);
@@ -84,6 +110,8 @@ public class TtlCache<K, V> {
         private final CompletableFuture<V> value;
         private final long createdAt;
         private final AtomicBoolean claimed = new AtomicBoolean();
+        /** When its source has something new, written before the value is given */
+        private volatile long renewedAt;
 
         private Entry(CompletableFuture<V> value, long createdAt) {
             this.value = value;
@@ -96,7 +124,7 @@ public class TtlCache<K, V> {
         }
 
         private boolean isExpired(long now, Duration ttl) {
-            return value.isDone() && now - createdAt > ttl.toNanos();
+            return value.isDone() && (now - createdAt > ttl.toNanos() || now - renewedAt > 0);
         }
     }
 }

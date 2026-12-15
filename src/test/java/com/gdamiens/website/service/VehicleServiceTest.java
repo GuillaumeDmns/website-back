@@ -3,6 +3,7 @@ package com.gdamiens.website.service;
 import com.gdamiens.website.supervision.TaskJournal;
 import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.client.ApiQuota;
+import com.gdamiens.website.client.PrimAnswer;
 import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
 import com.gdamiens.website.client.siri.IDFMResponse;
@@ -50,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -99,7 +101,7 @@ class VehicleServiceTest {
 
     private final MutableClock clock = new MutableClock(Instant.now());
 
-    private final VehiclePacing pacing = new VehiclePacing(new ApiQuota(new ApplicationProperties(), clock), clock);
+    private final VehiclePacing pacing = new VehiclePacing(new ApiQuota(new ApplicationProperties(), clock), clock, new ApplicationProperties());
 
     private final NetworkVehicleFeed networkFeed = new NetworkVehicleFeed(prim, pacing, clock, new ApplicationProperties(), new TaskJournal(clock));
 
@@ -179,8 +181,8 @@ class VehicleServiceTest {
 
     @Test
     void theNetworkSnapshotServesTheLinesItHas() {
-        when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(TRAIN_LINE,
-            networkJson(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)))));
+        when(prim.getNetworkVehicleJourneys()).thenReturn(network(Map.of(TRAIN_LINE,
+            networkJson(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9))))));
         networkFeed.read();
 
         Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
@@ -201,7 +203,7 @@ class VehicleServiceTest {
         recorded.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:6:");
         recorded.put("AimedDepartureTime", at(-4).toString());
         recorded.put("ActualDepartureTime", at(-3).toString());
-        when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(TRAIN_LINE, JSON.writeValueAsBytes(journeys(root))));
+        when(prim.getNetworkVehicleJourneys()).thenReturn(network(Map.of(TRAIN_LINE, JSON.writeValueAsBytes(journeys(root)))));
         networkFeed.read();
 
         assertThat(service.getDeparted(TRAIN_LINE, N1.id())).singleElement().satisfies(departed -> {
@@ -215,14 +217,61 @@ class VehicleServiceTest {
     }
 
     @Test
-    void withoutTheNetworkSnapshotNoDepartureIsMeasuredNorAskedForTheLineAlone() {
-        assertThat(service.getDeparted(TRAIN_LINE, N1.id())).isEmpty();
-        verify(prim, never()).getEstimatedVehicleJourneys(anyString());
+    void withoutTheNetworkSnapshotTheDeparturesMeasuredComeFromTheLineItsVehiclesArePlacedFrom() {
+        JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)))));
+        ObjectNode recorded = ((ObjectNode) journeys(root).get(0)).putObject("RecordedCalls").putArray("RecordedCall").addObject();
+        recorded.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:6:");
+        recorded.put("ActualDepartureTime", at(-3).toString());
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(parse(root), null));
+
+        assertThat(service.getDeparted(TRAIN_LINE, N1.id())).singleElement()
+            .satisfies(departed -> assertThat(departed.leftAt()).isEqualTo(at(-3)));
+        service.getVehicles(TRAIN_LINE);
+
+        // One request for both, paced as its vehicles'
+        verify(prim).getEstimatedVehicleJourneys(TRAIN_LINE);
+    }
+
+    @Test
+    void anOlderAnswerOfTheLineDoesNotTakeItsVehiclesBack() {
+        Instant made = Instant.parse("2026-12-12T17:51:24Z");
+        PrimAnswer<List<EstimatedVehicleJourney>> latest = new PrimAnswer<>(journeysOf(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9))), made);
+        PrimAnswer<List<EstimatedVehicleJourney>> older = new PrimAnswer<>(journeysOf(train("SNCF-0", "123455", call(M, 2), call(A, 5), call(P, 9))),
+            made.minusSeconds(98));
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(latest, older);
+
+        service.getVehicles(TRAIN_LINE);
+        service.onGtfsImported();
+
+        assertThat(single(service.getVehicles(TRAIN_LINE)).id()).isEqualTo("SNCF-1");
+        verify(prim, times(2)).getEstimatedVehicleJourneys(TRAIN_LINE);
+    }
+
+    @Test
+    void aVehicleIsGivenWhereItIsNowNotWhereItWasWhenLoaded() {
+        Instant loaded = Instant.parse("2026-12-12T17:51:00Z");
+        Vehicle halfway = vehicleAt(0.5, loaded.plusSeconds(60));
+
+        // Half of its two minutes done at the load: 30 s later, three quarters
+        assertThat(VehicleService.progressAt(halfway, loaded, loaded)).isCloseTo(0.5, within(0.001));
+        assertThat(VehicleService.progressAt(halfway, loaded, loaded.plusSeconds(30))).isCloseTo(0.75, within(0.001));
+        assertThat(VehicleService.progressAt(halfway, loaded, loaded.plusSeconds(90))).isEqualTo(1);
+        // Waiting at the first stop: nowhere else
+        assertThat(VehicleService.progressAt(new Vehicle("v", null, "Paris", 0, 0, null, M.id(), "M", 1, loaded.plusSeconds(60), null, List.of(),
+            false, null, null, null), loaded, loaded.plusSeconds(30))).isEqualTo(1);
+    }
+
+    private static Vehicle vehicleAt(double progress, Instant expectedAt) {
+        return new Vehicle("v", null, "Paris", 0, 0, N2.id(), M.id(), "M", progress, expectedAt, null, List.of(), false, null, null, null);
+    }
+
+    private static List<EstimatedVehicleJourney> journeysOf(SiriJson.Journey... journeys) {
+        return parse(JSON.readTree(SiriJson.estimatedTimetable(List.of(journeys))));
     }
 
     @Test
     void aLineMissingFromTheNetworkSnapshotIsAskedAlone() {
-        when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(METRO_LINE, networkJson()));
+        when(prim.getNetworkVehicleJourneys()).thenReturn(network(Map.of(METRO_LINE, networkJson())));
         networkFeed.read();
         feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
 
@@ -232,7 +281,7 @@ class VehicleServiceTest {
 
     @Test
     void aNetworkSnapshotOverTwoMinutesOldIsNotUsed() {
-        when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(TRAIN_LINE, networkJson()));
+        when(prim.getNetworkVehicleJourneys()).thenReturn(network(Map.of(TRAIN_LINE, networkJson())));
         networkFeed.read();
         clock.advance(Duration.ofSeconds(121));
         feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
@@ -333,7 +382,7 @@ class VehicleServiceTest {
         recorded.put("Order", 1);
         recorded.put("AimedDepartureTime", at(-6).toString());
         recorded.put("ActualDepartureTime", at(-3).toString());
-        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(parse(root));
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(parse(root), null));
 
         Vehicle vehicle = service.getVehicles(TRAIN_LINE).stream().filter(v -> v.id().equals("SNCF-1")).findFirst().orElseThrow();
 
@@ -388,7 +437,7 @@ class VehicleServiceTest {
             train("SNCF:VehicleJourney::5b9bc12f:LOC", "123457", call(A, 5), call(P, 9)))));
         ((ObjectNode) journeys(root).get(0)).put("RecordedAtTime", at(-600).toString());
         ((ObjectNode) journeys(root).get(1)).put("RecordedAtTime", at(-1).toString());
-        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(parse(root));
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(parse(root), null));
 
         Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
 
@@ -484,7 +533,7 @@ class VehicleServiceTest {
             train("SNCF:VehicleJourney::5b9bc12f:LOC", "123457", call(A, 5), call(P, 9)))));
         ((ObjectNode) journeys(root).get(0)).put("RecordedAtTime", at(-600).toString());
         ((ObjectNode) journeys(root).get(1)).put("RecordedAtTime", at(-1).toString());
-        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(parse(root));
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(parse(root), null));
 
         VehicleRun run = service.getRun(TRAIN_LINE, null, A.id(), "123457", at(5)).orElseThrow();
 
@@ -494,8 +543,8 @@ class VehicleServiceTest {
 
     @Test
     void aJourneyIsReadFromTheNetworkSnapshot() {
-        when(prim.getNetworkVehicleJourneys()).thenReturn(Map.of(TRAIN_LINE, networkJson(train("SNCF-1", "123457", call(M, 2), call(A, 5),
-            call(P, 9)))));
+        when(prim.getNetworkVehicleJourneys()).thenReturn(network(Map.of(TRAIN_LINE, networkJson(train("SNCF-1", "123457", call(M, 2), call(A, 5),
+            call(P, 9))))));
         networkFeed.read();
 
         assertThat(service.getRun(TRAIN_LINE, null, M.id(), "123457", null)).hasValueSatisfying(run ->
@@ -660,7 +709,7 @@ class VehicleServiceTest {
         feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
         Vehicle seen = single(service.getVehicles(TRAIN_LINE));
         assertThat(seen.stale()).isFalse();
-        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(List.of());
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(List.of(), null));
 
         for (int load = 1; load <= 2; load++) {
             Vehicle kept = single(reload(TRAIN_LINE));
@@ -669,7 +718,19 @@ class VehicleServiceTest {
             assertThat(kept.toStopId()).isEqualTo(M.id());
             assertThat(kept.progress()).isGreaterThanOrEqualTo(seen.progress());
         }
-        assertThat(reload(TRAIN_LINE)).isEmpty();
+    }
+
+    @Test
+    void aMissingVehicleIsKeptTwoLoadsAndLongerWhenTheyComeHalfAMinuteApart() {
+        Instant now = Instant.parse("2026-12-12T18:00:00Z");
+
+        assertThat(VehicleService.keepsMissing(0, null, now)).isTrue();
+        // Loads every minute: gone at the third one
+        assertThat(VehicleService.keepsMissing(1, now.minusSeconds(60), now)).isTrue();
+        assertThat(VehicleService.keepsMissing(2, now.minusSeconds(120), now)).isFalse();
+        // Every 31 s: as long
+        assertThat(VehicleService.keepsMissing(2, now.minusSeconds(62), now)).isTrue();
+        assertThat(VehicleService.keepsMissing(3, now.minusSeconds(93), now)).isFalse();
     }
 
     @Test
@@ -1073,14 +1134,18 @@ class VehicleServiceTest {
     private void feed(Journey journey, Consumer<ObjectNode> change) {
         JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(journey)));
         change.accept((ObjectNode) journeys(root).get(0));
-        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(parse(root));
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(parse(root), null));
     }
 
     private void feed(String lineId, Journey... journeys) {
-        when(prim.getEstimatedVehicleJourneys(lineId)).thenReturn(parse(JSON.readTree(SiriJson.estimatedTimetable(List.of(journeys)))));
+        when(prim.getEstimatedVehicleJourneys(lineId)).thenReturn(new PrimAnswer<>(parse(JSON.readTree(SiriJson.estimatedTimetable(List.of(journeys)))), null));
     }
 
     /** A line's journeys as the network feed keeps them */
+    private static PrimRealtimeClient.NetworkJourneys network(Map<String, byte[]> lines) {
+        return new PrimRealtimeClient.NetworkJourneys(lines, null, null);
+    }
+
     private static byte[] networkJson(Journey... journeys) {
         return JSON.writeValueAsBytes(journeys(JSON.readTree(SiriJson.estimatedTimetable(List.of(journeys)))));
     }

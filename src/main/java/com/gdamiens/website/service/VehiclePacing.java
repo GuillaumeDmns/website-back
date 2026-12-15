@@ -1,33 +1,42 @@
 package com.gdamiens.website.service;
 
 import com.gdamiens.website.client.ApiQuota;
+import com.gdamiens.website.client.PrimAnswer;
+import com.gdamiens.website.configuration.ApplicationProperties;
 import com.gdamiens.website.utils.ParisTime;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZonedDateTime;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * How often vehicles may be asked to PRIM: its estimated-timetable quota is small (1 500 a day for everyone). They come
- * from the whole network's feed ({@link NetworkVehicleFeed}, a request a minute while lines are watched) and, for the
- * lines it lacks or while it is down, from a request per line a minute. The day's allowance is spread: a
- * reserve usable at any time, the rest earned as the day goes. While the requests made stay under what the day has
- * earned so far, everything is fresh to the minute; once ahead of it, the network feed and the lines asked alone share
- * the rate at which the allowance is earned (about a request every 75 s in all), each asked less often: the network
- * feed at most every {@link #NETWORK_LONGEST} (so that it never gets too old to be used), a line alone at most every
+ * How often vehicles may be asked to PRIM: its estimated-timetable quota is small (1 500 a day for everyone). A line
+ * watched by itself is asked alone: PRIM renews a line's own answer every 30 s, its vehicles seen a few seconds before,
+ * where the whole network's is renewed every minute (measured on 12 December 2026). From {@link #NETWORK_FROM} lines on,
+ * they come from the whole network's feed ({@link NetworkVehicleFeed}, a request a minute however many lines), but for those
+ * it lacks or while it is down. The day's allowance is spread: a reserve usable at any time, the rest earned as the day
+ * goes. While the requests made stay under half of what the day has earned so far, a line is asked again as soon as PRIM
+ * has something new; then less and less often, down to a minute at what the day has earned; once ahead of it, the network
+ * feed and the lines asked alone share the rate at which the allowance is earned (about a request every 75 s in all),
+ * each asked less often: the network feed at most every {@link #NETWORK_LONGEST} (so that it never gets too old to be used), a line alone at most every
  * {@link #LONGEST}. Vehicles get a little staler at a busy moment instead of disappearing for the rest of the day when
  * the quota is gone. Their expected times stay right meanwhile, and the apps move them along on those.
  */
 @Component
 public class VehiclePacing {
 
-    /** A line's vehicles, or the network's, are never asked more often */
+    /** The network's vehicles are never asked more often, PRIM renewing them every minute */
     static final Duration SHORTEST = Duration.ofSeconds(60);
+
+    /** A line's own are never asked more often: PRIM gives the same answer until then ({@link PrimAnswer}) */
+    static final Duration LINE_SHORTEST = PrimAnswer.KEPT.plusSeconds(1);
+
+    /** Lines watched from which a request a minute for the whole network costs less than one every 31 s for each */
+    static final int NETWORK_FROM = 2;
 
     /** Nor kept longer: staler, they would mislead (see {@link ApiQuota} for what happens once the quota is used up) */
     static final Duration LONGEST = Duration.ofMinutes(5);
@@ -38,14 +47,20 @@ public class VehiclePacing {
     /** Share of the day's allowance usable at any time, the rest being earned from midnight to midnight */
     static final double RESERVE = 0.15;
 
-    /** A line asked within this long is being watched */
-    private static final Duration WATCHED = Duration.ofMinutes(5);
+    /**
+     * A line asked within this long is being watched: the apps ask again within 90 s at most while they show it. Longer,
+     * a line looked at for a moment went on costing requests nobody saw
+     */
+    static final Duration WATCHED = Duration.ofSeconds(100);
 
     private static final int SECONDS_PER_DAY = 24 * 3600;
 
     private final ApiQuota quota;
 
     private final Clock clock;
+
+    /** Share of the quota for this server: under 1 on the development machine, which shares the production's key */
+    private final double share;
 
     /** When each line was last asked for */
     private final Map<String, Instant> watched = new ConcurrentHashMap<>();
@@ -56,9 +71,10 @@ public class VehiclePacing {
     private record Network(Instant at, Set<String> lineIds) {
     }
 
-    public VehiclePacing(ApiQuota quota, Clock clock) {
+    public VehiclePacing(ApiQuota quota, Clock clock, ApplicationProperties applicationProperties) {
         this.quota = quota;
         this.clock = clock;
+        this.share = applicationProperties.getVehicles().getQuotaShare();
     }
 
     /** {@code lineId}'s vehicles are asked for: the line is watched for a while */
@@ -68,10 +84,38 @@ public class VehiclePacing {
         watched.values().removeIf(at -> at.isBefore(now.minus(WATCHED)));
     }
 
-    /** Some line is being watched: the network feed is worth asking */
-    public boolean anyWatched() {
-        Instant since = clock.instant().minus(WATCHED);
-        return watched.values().stream().anyMatch(at -> at.isAfter(since));
+    private int watchedLines(Instant now) {
+        Instant since = now.minus(WATCHED);
+        return (int) watched.values().stream().filter(at -> at.isAfter(since)).count();
+    }
+
+    /** Enough lines are watched for the network feed to be worth asking; under that, the line is asked alone, fresher */
+    public boolean networkAsked() {
+        return watchedLines(clock.instant()) >= NETWORK_FROM;
+    }
+
+    /** More requests made than the day has earned so far */
+    public boolean aheadOfTheDay() {
+        Budget budget = budget(clock.instant());
+        return budget.used() > budget.earned();
+    }
+
+    /** Requests made today, against what the day has earned so far and allows in all */
+    private record Budget(int used, double earned, double limit) {
+    }
+
+    private Budget budget(Instant now) {
+        ApiQuota.Usage usage = quota.usage().stream()
+            .filter(api -> api.api() == ApiQuota.Api.ESTIMATED_TIMETABLE)
+            .findFirst()
+            .orElseThrow();
+        double limit = usage.limit() * share;
+        // With a share of the key's quota, this server's own requests: the key's other users have theirs
+        int used = share >= 1 ? usage.used() : quota.featureUsage().stream()
+            .filter(feature -> feature.api() == ApiQuota.Api.ESTIMATED_TIMETABLE)
+            .mapToInt(ApiQuota.FeatureUsage::calls).sum();
+        double dayDone = (double) now.atZone(ParisTime.ZONE).toLocalTime().toSecondOfDay() / SECONDS_PER_DAY;
+        return new Budget(used, limit * (RESERVE + (1 - RESERVE) * dayDone), limit);
     }
 
     /** The network feed has just been read: its lines no longer need asking alone */
@@ -85,28 +129,24 @@ public class VehiclePacing {
      */
     public Duration interval(String lineId) {
         watch(lineId);
-        return interval(LONGEST);
+        return interval(LINE_SHORTEST, LONGEST);
     }
 
     /** @return how old the network feed may be before PRIM is asked again */
     public Duration networkInterval() {
-        return interval(NETWORK_LONGEST);
+        return interval(SHORTEST, NETWORK_LONGEST);
     }
 
-    private Duration interval(Duration longest) {
+    private Duration interval(Duration shortest, Duration longest) {
         Instant now = clock.instant();
-        ApiQuota.Usage usage = quota.usage().stream()
-            .filter(api -> api.api() == ApiQuota.Api.ESTIMATED_TIMETABLE)
-            .findFirst()
-            .orElseThrow();
-        ZonedDateTime paris = now.atZone(ParisTime.ZONE);
-        double dayDone = (double) paris.toLocalTime().toSecondOfDay() / SECONDS_PER_DAY;
-        double earned = usage.limit() * (RESERVE + (1 - RESERVE) * dayDone);
-        if (usage.used() <= earned) {
-            return SHORTEST;
+        Budget budget = budget(now);
+        if (budget.used() <= budget.earned()) {
+            // From the shortest at half of what the day has earned to a minute at all of it
+            double spent = Math.max(0, budget.used() / budget.earned() - 0.5) * 2;
+            return Duration.ofSeconds(Math.round(shortest.toSeconds() + spent * (SHORTEST.toSeconds() - shortest.toSeconds())));
         }
         // Ahead of the day: together, the network feed and the lines asked alone get what the day earns
-        double secondsPerRequest = SECONDS_PER_DAY / ((1 - RESERVE) * usage.limit());
+        double secondsPerRequest = SECONDS_PER_DAY / ((1 - RESERVE) * budget.limit());
         long seconds = Math.round(Math.max(1, shares(now)) * secondsPerRequest);
         return Duration.ofSeconds(Math.clamp(seconds, SHORTEST.toSeconds(), longest.toSeconds()));
     }
@@ -114,8 +154,9 @@ public class VehiclePacing {
     /**
      * Where the pacing stands, for the administration
      *
-     * @param watchedLines   lines whose vehicles were asked in the last 5 minutes
-     * @param linesAlone     of those, the ones asked alone (missing from the network feed, or the feed unused)
+     * @param watchedLines   lines whose vehicles were asked in the last minutes ({@link #WATCHED})
+     * @param linesAlone     of those, the ones asked alone (missing from the network feed, the feed unused, or too few
+     *                       lines for it)
      * @param earned         estimated-timetable requests the day has earned so far
      * @param networkSeconds how old the network feed may be before PRIM is asked again
      */
@@ -124,17 +165,11 @@ public class VehiclePacing {
 
     public State state() {
         Instant now = clock.instant();
-        ApiQuota.Usage usage = quota.usage().stream()
-            .filter(api -> api.api() == ApiQuota.Api.ESTIMATED_TIMETABLE)
-            .findFirst()
-            .orElseThrow();
-        double dayDone = (double) now.atZone(ParisTime.ZONE).toLocalTime().toSecondOfDay() / SECONDS_PER_DAY;
+        Budget budget = budget(now);
         Network current = network;
         boolean networkUsed = current != null && !current.at().isBefore(now.minus(NetworkVehicleFeed.MAX_AGE));
-        Instant since = now.minus(WATCHED);
-        int watchedLines = (int) watched.values().stream().filter(at -> at.isAfter(since)).count();
-        return new State(watchedLines, shares(now) - (networkUsed ? 1 : 0), (int) (usage.limit() * (RESERVE + (1 - RESERVE) * dayDone)),
-            usage.used(), usage.limit(), networkInterval().toSeconds());
+        return new State(watchedLines(now), shares(now) - (networkUsed ? 1 : 0), (int) budget.earned(), budget.used(), (int) budget.limit(),
+            networkInterval().toSeconds());
     }
 
     /** The network feed while it is in use, and each line watched that it doesn't give */

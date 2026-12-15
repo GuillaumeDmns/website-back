@@ -92,15 +92,15 @@ public class ServiceHoursService {
     public Optional<StopServiceHours> getStopServiceHours(String stopAreaId, LocalDate date) {
         return stopCache.get(new Key(stopAreaId, date), key -> networkService.getStopAreaSummary(key.id()).map(stop -> {
             List<LineServiceHours> lines = new ArrayList<>();
-            for (LineSummary line : stop.lines()) {
-                // The departures after midnight that end the evening are on the next day's timetable
-                Optional<KeyedTimetable> day = timetableService.getKeyedTimetable(key.id(), line.id(), key.date());
-                Optional<KeyedTimetable> nextDay = timetableService.getKeyedTimetable(key.id(), line.id(), key.date().plusDays(1));
+            // Two days: the departures after midnight that end the evening are on the next day's timetable
+            timetableService.getKeyedTimetables(key.id(), stop.lines().stream().map(LineSummary::id).toList(), key.date(), 2).values().forEach(days -> {
+                Optional<KeyedTimetable> day = days.getFirst();
+                Optional<KeyedTimetable> nextDay = days.getLast();
                 day.or(() -> nextDay)
                     .map(timetable -> new LineServiceHours(timetable.timetable().line(), key.date(), fromTimetables(key.date(), day, nextDay)))
                     .filter(hours -> !hours.directions().isEmpty())
                     .ifPresent(lines::add);
-            }
+            });
             return new StopServiceHours(new StopAreaSummary(stop.id(), stop.name(), stop.lat(), stop.lon(), null, stop.lines()),
                 key.date(), lines);
         }));
