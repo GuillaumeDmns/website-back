@@ -103,6 +103,8 @@ public class JourneyService {
 
     /** Time the GTFS paths may add to a journey request; slower ones are used by the next requests */
     private static final Duration SHAPE_BUDGET = Duration.ofMillis(300);
+    /** How far from a stop a point of a Navitia path made of stops only can be */
+    private static final double STOP_POINT_RADIUS_METERS = 100;
 
     private final NavitiaClient navitiaClient;
 
@@ -421,17 +423,30 @@ public class JourneyService {
     }
 
     /**
-     * @return cache key of a ride whose Navitia path is only its stops (about one point per served stop), null if
-     * the path is fine or the line is not in the GTFS
+     * @return cache key of a ride whose Navitia path is only its stops, null if the path is fine or the line is not
+     * in the GTFS
      */
     private static String shapeKey(JourneySection section) {
         if (section.kind() != Kind.TRANSIT || section.line() == null || section.line().id() == null
-            || section.from() == null || section.to() == null
-            || section.shape().size() > Math.max(section.stops().size(), 2) + 1) {
+            || section.from() == null || section.to() == null || !onlyStops(section)) {
             return null;
         }
         return "%s|%.4f|%.4f|%.4f|%.4f".formatted(section.line().id(), section.from().lat(), section.from().lon(),
             section.to().lat(), section.to().lon());
+    }
+
+    /**
+     * Whether the path only joins the ride's stops: every point lies near the boarding, alighting or a served stop.
+     * Navitia sometimes gives a stop twice a few metres apart (La Défense → Sartrouville on the RER A: 6 points for
+     * 4 stops), so the points are not counted.
+     */
+    static boolean onlyStops(JourneySection section) {
+        List<double[]> stops = new ArrayList<>();
+        stops.add(new double[]{section.from().lat(), section.from().lon()});
+        stops.add(new double[]{section.to().lat(), section.to().lon()});
+        section.stops().forEach(stop -> stops.add(new double[]{stop.lat(), stop.lon()}));
+        return section.shape().stream().allMatch(point -> stops.stream()
+            .anyMatch(stop -> Geo.meters(point[1], point[0], stop[0], stop[1]) <= STOP_POINT_RADIUS_METERS));
     }
 
     /** Failures are thrown, not cached: the next request tries again */
