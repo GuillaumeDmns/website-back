@@ -30,4 +30,9 @@ public record JourneyOption(
     Double co2,
     Integer fare,
     List<JourneySection> sections) {
+
+    /** The same option made of [parts] */
+    public JourneyOption withSections(List<JourneySection> parts) {
+        return new JourneyOption(type, tags, departure, arrival, duration, transfers, walkingDuration, walkingDistance, co2, fare, parts);
+    }
 }

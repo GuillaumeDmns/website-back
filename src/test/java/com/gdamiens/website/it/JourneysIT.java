@@ -79,6 +79,28 @@ class JourneysIT extends IntegrationTest {
     }
 
     @Test
+    void givesTheOtherLinesDoingARide() throws InterruptedException {
+        Api user = newUser().api();
+        String journey = journey();
+
+        // Navitia rides the métro 1 from Châtelet to Gare de Lyon (2 min); the RER A does it too (3 min): looked up in the
+        // GTFS within 500 ms, then cached for the next requests
+        JsonNode metro = null;
+        for (int attempt = 0; attempt < 10 && (metro == null || !metro.has("alternatives")); attempt++) {
+            metro = user.get(journey).json().path("journeys").path(0).path("sections").path(1);
+            Thread.sleep(200);
+        }
+        assertThat(metro.path("line").path("id").asString()).isEqualTo("C01371");
+        assertThat(metro.path("alternatives").values().stream().map(line -> line.path("id").asString())).containsExactly("C01742");
+        assertThat(metro.path("alternatives").path(0).path("name").asString()).isEqualTo("A");
+
+        // From Châtelet to Vincennes, the RER A alone (the métro 1 stops at Nation; the bus 38 is no train)
+        JsonNode plan = user.get(journey).json();
+        assertThat(plan.path("journeys").path(1).path("sections").path(0).path("line").path("id").asString()).isEqualTo("C01742");
+        assertThat(plan.path("journeys").path(1).path("sections").path(0).has("alternatives")).isFalse();
+    }
+
+    @Test
     void noSolutionIsAnEmptyPlan() {
         EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"no_solution\",\"message\":\"no solution found\"}}"));
 
