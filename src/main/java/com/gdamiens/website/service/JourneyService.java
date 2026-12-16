@@ -112,6 +112,8 @@ public class JourneyService {
 
     private final BikeService bikeService;
 
+    private final LineAlternatives lineAlternatives;
+
     /** Same search within a minute (see {@link #plan}) */
     private final TtlCache<CachedSearch, JourneyPlan> journeyCache = new TtlCache<>(Duration.ofSeconds(60), 5000);
 
@@ -132,11 +134,12 @@ public class JourneyService {
     }
 
     public JourneyService(NavitiaClient navitiaClient, NetworkService networkService, NetworkRepository networkRepository,
-                          BikeService bikeService) {
+                          BikeService bikeService, LineAlternatives lineAlternatives) {
         this.navitiaClient = navitiaClient;
         this.networkService = networkService;
         this.networkRepository = networkRepository;
         this.bikeService = bikeService;
+        this.lineAlternatives = lineAlternatives;
     }
 
     /**
@@ -148,8 +151,10 @@ public class JourneyService {
         JourneyQuery shared = withSharedPlaces(query);
         Instant minute = Optional.ofNullable(query.datetime()).orElseGet(Instant::now).truncatedTo(ChronoUnit.MINUTES);
         JourneyPlan plan = journeyCache.get(new CachedSearch(shared, minute), search -> compute(search.query()));
-        // GTFS paths have their own cache: one not ready for the first answer comes with the next ones
-        return new JourneyPlan(withGtfsShapes(plan.journeys()), plan.earlier(), plan.later());
+        // GTFS paths and other lines have their own caches: one not ready for the first answer comes with the next ones
+        LineAlternatives.Lookups alternatives = lineAlternatives.lookUp(plan.journeys());
+        List<JourneyOption> journeys = lineAlternatives.withAlternatives(withGtfsShapes(plan.journeys()), alternatives);
+        return new JourneyPlan(journeys, plan.earlier(), plan.later());
     }
 
     /**
@@ -408,16 +413,11 @@ public class JourneyService {
             return journeys;
         }
 
-        return journeys.stream().map(journey -> new JourneyOption(journey.type(), journey.tags(), journey.departure(),
-            journey.arrival(), journey.duration(), journey.transfers(), journey.walkingDuration(), journey.walkingDistance(),
-            journey.co2(), journey.fare(), journey.sections().stream().map(section -> {
-                String key = shapeKey(section);
-                List<double[]> shape = key == null ? null : shapes.get(key);
-                return shape == null ? section : new JourneySection(section.kind(), section.departure(), section.arrival(),
-                    section.duration(), section.from(), section.to(), section.line(), section.headsign(),
-                    section.boardingPositions(), section.stops(), section.steps(), section.realtime(), section.delay(),
-                    section.length(), shape, section.accesses());
-            }).toList())).toList();
+        return journeys.stream().map(journey -> journey.withSections(journey.sections().stream().map(section -> {
+            String key = shapeKey(section);
+            List<double[]> shape = key == null ? null : shapes.get(key);
+            return shape == null ? section : section.withShape(shape);
+        }).toList())).toList();
     }
 
     /**

@@ -222,8 +222,11 @@ public class RideService {
         return new RideSpan(rides.getFirst(), rides.getLast(), next);
     }
 
-    /** Scheduled rides of the service day [date] (times past midnight included), earliest first */
-    private List<ScheduledRide> scheduledDay(String lineId, String fromId, String toId, LocalDate date) {
+    /**
+     * Scheduled rides of the line from [fromId] to [toId] over the service day [date] (times past midnight included),
+     * earliest first; GTFS only, cached
+     */
+    public List<ScheduledRide> scheduledDay(String lineId, String fromId, String toId, LocalDate date) {
         return dayCache.get(new DayKey(lineId, fromId, toId, date), key -> networkRepository.findScheduledRides(
                 IDFMRoute.toRouteId(key.lineId()), key.fromId(), key.toId(), key.date(), 0, 48 * 3600, false).stream()
             .filter(row -> row.serviceDate().equals(key.date()) && !row.detour())
