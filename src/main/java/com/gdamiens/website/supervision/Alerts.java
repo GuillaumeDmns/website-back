@@ -46,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -67,8 +68,6 @@ public class Alerts {
     static final int STREAK = 2;
 
     static final Duration GTFS_MAX_AGE = Duration.ofHours(26);
-
-    static final long GTFS_MIN_FREE_DISK = 6L * 1024 * 1024 * 1024;
 
     /** Errors logged in the last hour that make an alert */
     public static final int ERRORS_PER_HOUR = 5;
@@ -556,11 +555,18 @@ public class Alerts {
         }
     }
 
+    /** Nothing while an import fills the disk: it had the room to start, and gives it back once over */
+    static Optional<String> diskText(long free, long needed, boolean fillingDisk) {
+        if (fillingDisk || free >= needed) {
+            return Optional.empty();
+        }
+        return Optional.of("Moins de " + needed / (1024L * 1024 * 1024) + " Go libres sur le disque : l'import GTFS sera refusé");
+    }
+
     private void machine(List<Found> found) {
         AdminStatsService.SystemInfo system = adminStatsService.system();
-        if (system.diskFree() < GTFS_MIN_FREE_DISK) {
-            found.add(new Found("disk", "machine", "warn", "Moins de 6 Go libres sur le disque : l'import GTFS sera refusé"));
-        }
+        diskText(system.diskFree(), system.diskNeeded(), gtfsImportService.isFillingDisk())
+            .ifPresent(text -> found.add(new Found("disk", "machine", "warn", text)));
         if (system.heapMax() > 0 && (double) system.heapUsed() / system.heapMax() >= 0.9) {
             found.add(new Found("memory", "machine", "warn", "Mémoire de la JVM : "
                 + Math.round(100.0 * system.heapUsed() / system.heapMax()) + " % utilisée"));

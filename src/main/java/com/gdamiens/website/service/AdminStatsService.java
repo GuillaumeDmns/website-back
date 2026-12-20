@@ -32,7 +32,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import javax.net.ssl.SSLSession;
-import java.io.File;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryUsage;
 import java.net.URI;
@@ -182,13 +181,14 @@ public class AdminStatsService {
     /**
      * @param version     the release running ({@link AppVersion}: the git tag's vX.Y.Z, "dev" otherwise)
      * @param builtAt     when the running jar was built (null without build information, e.g. from the IDE)
-     * @param diskFree    free space where the GTFS import builds the new schema (temporary directory)
+     * @param diskFree    free space where the GTFS import builds the new schema ({@link GtfsImportService#disk()})
+     * @param diskNeeded  a GTFS import doesn't start with less free
      * @param systemCpu   share of the machine's CPU in use (0-1, null when unknown)
      * @param heapUsed    the server's own memory (JVM heap): what runs out first
      */
     public record SystemInfo(String version, String java, String springBoot, Instant builtAt, Instant startedAt, long uptimeSeconds, int processors,
                              Double systemCpu, Double loadAverage, long heapUsed, long heapMax, Long memoryTotal, Long memoryFree,
-                             long diskFree, long diskTotal) {
+                             long diskFree, long diskTotal, long diskNeeded) {
     }
 
     /**
@@ -313,12 +313,12 @@ public class AdminStatsService {
             memoryFree = os.getFreeMemorySize();
         }
         double load = ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
-        File disk = new File(System.getProperty("java.io.tmpdir"));
+        GtfsImportService.Disk disk = gtfsImportService.disk();
         BuildProperties build = buildProperties.getIfAvailable();
         return new SystemInfo(appVersion.get(), Runtime.version().toString(), SpringBootVersion.getVersion(), build == null ? null : build.getTime(),
             Instant.ofEpochMilli(runtime.getStartTime()), runtime.getUptime() / 1000, Runtime.getRuntime().availableProcessors(),
-            systemCpu, load < 0 ? null : load, heap.getUsed(), heap.getMax(), memoryTotal, memoryFree, disk.getUsableSpace(),
-            disk.getTotalSpace());
+            systemCpu, load < 0 ? null : load, heap.getUsed(), heap.getMax(), memoryTotal, memoryFree, disk.free(),
+            disk.total(), disk.needed());
     }
 
     /** The monitored pages, checked in parallel at most once a minute */

@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -101,6 +102,17 @@ public class GtfsImportService {
     private final long minFreeDiskBytes;
 
     private final Path downloadDir;
+
+    /** An import passed the free disk check and is filling the disk: it gives the room back once over */
+    private volatile boolean fillingDisk;
+
+    /**
+     * The disk the imports need room on (the download directory's, meant to be the database's)
+     *
+     * @param needed an import doesn't start with less free
+     */
+    public record Disk(long free, long total, long needed) {
+    }
 
     public GtfsImportService(DataSource dataSource, GtfsDatasetClient gtfsDatasetClient, @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor,
                              GtfsImportRepository gtfsImportRepository, ApplicationEventPublisher eventPublisher,
@@ -185,6 +197,7 @@ public class GtfsImportService {
             importId = this.gtfsImportRepository.start(source, feedDate);
             this.prepareDownloadDir();
             this.checkFreeDisk();
+            this.fillingDisk = true;
 
             String gtfsLink = this.gtfsDatasetClient.getFileUrl()
                 .orElseThrow(() -> new IllegalStateException("No GTFS link found in the dataset"));
@@ -210,8 +223,24 @@ public class GtfsImportService {
                     log.warn("Unable to delete {}", zipPath, e);
                 }
             }
+            this.fillingDisk = false;
             this.lock.unlock();
         }
+    }
+
+    /** @return whether an import is filling the disk now: the free space is low for its time only */
+    public boolean isFillingDisk() {
+        return this.fillingDisk;
+    }
+
+    /** The download directory's disk, or its closest parent's while no import has created it */
+    public Disk disk() {
+        Path directory = this.downloadDir;
+        while (!Files.exists(directory) && directory.getParent() != null) {
+            directory = directory.getParent();
+        }
+        File disk = directory.toFile();
+        return new Disk(disk.getUsableSpace(), disk.getTotalSpace(), this.minFreeDiskBytes);
     }
 
     /** Creates the download directory when missing and deletes the zips left there by imports that were killed */
@@ -239,8 +268,8 @@ public class GtfsImportService {
     }
 
     /** The new schema is built next to the current one, and the zip waits in the download directory (same disk) */
-    private void checkFreeDisk() throws IOException {
-        long free = Files.getFileStore(this.downloadDir).getUsableSpace();
+    private void checkFreeDisk() {
+        long free = this.disk().free();
         if (free < this.minFreeDiskBytes) {
             throw new IllegalStateException("Not enough free disk for a GTFS import in " + this.downloadDir + ": " + free / (1024 * 1024)
                 + " MB, at least " + this.minFreeDiskBytes / (1024 * 1024) + " MB needed");
