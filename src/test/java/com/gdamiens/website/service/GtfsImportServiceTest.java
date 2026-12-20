@@ -71,10 +71,13 @@ class GtfsImportServiceTest {
         when(dataSource.getConnection()).thenThrow(new SQLException("no database in this test"));
     }
 
-    private void importGtfs(Path downloadDir) {
+    private GtfsImportService service(Path downloadDir) {
         properties.getGtfs().setDownloadDir(downloadDir == null ? "" : downloadDir.toString());
-        new GtfsImportService(dataSource, client, mock(TaskExecutor.class), repository, events, properties)
-            .importGtfs(GtfsImport.MANUAL, Instant.parse("2026-11-12T07:00:00Z"));
+        return new GtfsImportService(dataSource, client, mock(TaskExecutor.class), repository, events, properties);
+    }
+
+    private void importGtfs(Path downloadDir) {
+        service(downloadDir).importGtfs(GtfsImport.MANUAL, Instant.parse("2026-11-12T07:00:00Z"));
     }
 
     private String error() {
@@ -135,6 +138,33 @@ class GtfsImportServiceTest {
         assertThat(error()).contains("Not enough free disk for a GTFS import in " + temp.toAbsolutePath());
         verify(client, never()).download(any(), any());
         assertThat(temp).isEmptyDirectory();
+    }
+
+    @Test
+    void tellsTheDiskOfTheDirectoryEvenBeforeItExists() {
+        properties.getGtfs().setMinFreeDiskGb(6);
+
+        GtfsImportService.Disk disk = service(temp.resolve("var").resolve("gtfs")).disk();
+
+        assertThat(disk.total()).isEqualTo(temp.toFile().getTotalSpace()).isPositive();
+        assertThat(disk.free()).isPositive();
+        assertThat(disk.needed()).isEqualTo(6L * 1024 * 1024 * 1024);
+    }
+
+    @Test
+    void fillsTheDiskOnlyWhileAnImportRuns() {
+        GtfsImportService service = service(temp);
+        AtomicReference<Boolean> during = new AtomicReference<>();
+        doAnswer(invocation -> {
+            during.set(service.isFillingDisk());
+            throw new UncheckedIOException(new IOException("connection reset"));
+        }).when(client).download(eq(LINK), any());
+
+        assertThat(service.isFillingDisk()).isFalse();
+        service.importGtfs(GtfsImport.MANUAL, Instant.parse("2026-11-12T07:00:00Z"));
+
+        assertThat(during.get()).isTrue();
+        assertThat(service.isFillingDisk()).isFalse();
     }
 
     @Test

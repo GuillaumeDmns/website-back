@@ -121,6 +121,7 @@ class AdminStatsIT extends IntegrationTest {
         assertThat(system.path("heapUsed").asLong()).isGreaterThan(0);
         assertThat(system.path("processors").asInt()).isGreaterThan(0);
         assertThat(system.path("diskTotal").asLong()).isGreaterThan(0);
+        assertThat(system.path("diskNeeded").isNumber()).isTrue();
     }
 
     @Test
