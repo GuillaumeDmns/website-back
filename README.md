@@ -57,6 +57,14 @@ Pendant un import, le zip du GTFS est téléchargé dans `application.gtfs.downl
 
 L'unité systemd (`ProtectSystem=strict`) ne laisse le service écrire que dans son `/tmp` privé et dans `/var/lib/guillaumedamiens`, son `StateDirectory`, que systemd crée pour l'utilisateur `guillaumedamiens` à chaque démarrage ; l'application y crée `gtfs`. Rien à préparer à la main. Un import qui échoue avec « GTFS download directory … can't be written by the application's user » ou « … can't be created » signale une unité installée sans `StateDirectory`, ou un autre répertoire configuré sans `ReadWritePaths` : les données actuelles restent en place.
 
+Le port SSH du VPS n'est pas écrit dans ce dépôt, qui est public. Dans les commandes de ce README, `<vps>` est un alias de `~/.ssh/config`, qui donne le port à `ssh` comme à `scp` :
+
+```
+Host <vps>
+    HostName <nom ou IP>
+    Port <port>
+```
+
 Après une modification de `deploy/guillaumedamiens.service`, l'installer sur le VPS (le déploiement par tag ne livre que le jar) :
 
 ```bash
@@ -100,8 +108,9 @@ Secrets GitHub du dépôt (ou de l'environnement `production`) :
 | Secret | Valeur |
 |---|---|
 | `DEPLOY_HOST` | nom ou IP du VPS |
+| `DEPLOY_PORT` | port SSH du VPS (jamais écrit dans le dépôt, qui est public) |
 | `DEPLOY_SSH_KEY` | clé privée de l'utilisateur `deploy` |
-| `DEPLOY_KNOWN_HOSTS` | sortie de `ssh-keyscan <hôte>` |
+| `DEPLOY_KNOWN_HOSTS` | sortie de `ssh-keyscan -p <port> <hôte>` |
 
 ### Migration initiale du serveur (une seule fois)
 
@@ -130,7 +139,7 @@ Avant : le service tournait en `root` depuis `/root/target`, sans profil, avec l
 4. Vérifier que `deploy` peut se connecter (si `sshd_config` restreint les utilisateurs avec `AllowUsers`, l'y ajouter), puis renseigner les secrets GitHub :
    ```bash
    ssh -i ~/.ssh/guillaumedamiens_deploy deploy@<vps> true
-   ssh-keyscan <vps>        # → DEPLOY_KNOWN_HOSTS
+   ssh-keyscan -p <port> <hôte>   # → DEPLOY_KNOWN_HOSTS
    ```
 5. Après quelques jours sans souci : supprimer `/root/target` (anciens jars avec les secrets, logs depuis 2025) et la copie de l'ancienne unité. Changer alors le secret JWT dans `/etc/guillaumedamiens/application-prod.yml` (tout le monde est déconnecté) et, si possible, les clés PRIM.
 

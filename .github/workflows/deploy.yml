@@ -58,10 +58,12 @@ jobs:
           echo "jar=$jar" >> "$GITHUB_OUTPUT"
           echo "url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$jar" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum "$jar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      # Secrets: DEPLOY_HOST, DEPLOY_SSH_KEY (private key of the deploy user), DEPLOY_KNOWN_HOSTS (ssh-keyscan of the host)
+      # Secrets: DEPLOY_HOST, DEPLOY_PORT (SSH port, never written in the repository), DEPLOY_SSH_KEY (private key of the
+      # deploy user), DEPLOY_KNOWN_HOSTS (ssh-keyscan of the host)
       - name: Download on the VPS and activate
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           JAR: ${{ steps.release.outputs.jar }}
@@ -72,4 +74,4 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh -o ConnectTimeout=20 -i ~/.ssh/deploy_key "deploy@$DEPLOY_HOST" bash -s -- "$JAR" "$URL" "$SHA256" < deploy/activate-release.sh
+          ssh -p "$DEPLOY_PORT" -o ConnectTimeout=20 -i ~/.ssh/deploy_key "deploy@$DEPLOY_HOST" bash -s -- "$JAR" "$URL" "$SHA256" < deploy/activate-release.sh
