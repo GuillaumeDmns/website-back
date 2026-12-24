@@ -115,7 +115,7 @@ public class UserController {
     @PostMapping("/token/refresh")
     @Operation(summary = "Exchange a refresh token for a new access JWT and a new refresh token")
     @ApiResponses(value = {
-        @ApiResponse(responseCode = "200", description = "Tokens renewed, the previous refresh token is no longer valid"),
+        @ApiResponse(responseCode = "200", description = "Tokens renewed, the previous refresh token is no longer valid (but for 2 min while the new one never served: its answer was lost)"),
         @ApiResponse(responseCode = "400", description = "Refresh token not provided"),
         @ApiResponse(responseCode = "401", description = "Invalid, expired or revoked refresh token"),
         @ApiResponse(responseCode = "500", description = "Server error")})

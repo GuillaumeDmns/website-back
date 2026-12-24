@@ -13,17 +13,25 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Optional;
 
 /**
  * Opaque refresh tokens ({@link OpaqueTokens}): 256 random bits given to the client, only their SHA-256 hash is stored.
- * Each use rotates the token; reusing an already rotated token revokes every token of the user (likely theft).
+ * Each use rotates the token; reusing an already rotated token revokes every token of the user (likely theft), but just
+ * after its rotation while the token given for it never served: the answer was lost on the way ({@link #ANSWER_LOST}).
  */
 @Service
 public class RefreshTokenService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(RefreshTokenService.class);
+
+    /**
+     * How long after its use a token is still accepted while the one given for it never served: a phone entering a tunnel
+     * as its tokens are renewed never gets the answer, and sends the token it still has at its next request
+     */
+    static final Duration ANSWER_LOST = Duration.ofMinutes(2);
 
     private final RefreshTokenRepository refreshTokenRepository;
 
@@ -47,17 +55,26 @@ public class RefreshTokenService {
     @Transactional
     public String issue(User user) {
         String rawToken = OpaqueTokens.generate("");
-
-        refreshTokenRepository.save(new RefreshToken(user, OpaqueTokens.hash(rawToken), OffsetDateTime.now().plusDays(expireDays)));
+        save(user, rawToken);
         return rawToken;
     }
 
+    private RefreshToken save(User user, String rawToken) {
+        return refreshTokenRepository.save(new RefreshToken(user, OpaqueTokens.hash(rawToken), OffsetDateTime.now().plusDays(expireDays)));
+    }
+
     /**
-     * Consumes a refresh token.
-     * @return the token's user if the token is valid, empty otherwise
+     * @param refreshToken the raw token given for the one used, to give to the client
+     */
+    public record Rotated(User user, String refreshToken) {
+    }
+
+    /**
+     * Uses a refresh token: it is replaced by a new one.
+     * @return the token's user and its new token if the token is valid, empty otherwise
      */
     @Transactional
-    public Optional<User> consume(String rawToken) {
+    public Optional<Rotated> rotate(String rawToken) {
         OffsetDateTime now = OffsetDateTime.now();
         Optional<RefreshToken> token = refreshTokenRepository.findByTokenHash(OpaqueTokens.hash(rawToken));
 
@@ -66,23 +83,46 @@ public class RefreshTokenService {
         }
 
         User user = token.get().getUser();
-        // Revoked in the database, not on the entity read above: two requests using the same token at once would both
-        // find it valid, and each get a new one
-        if (token.get().isRevoked() || refreshTokenRepository.revokeIfActive(token.get().getId(), now) == 0) {
+        refreshTokenRepository.lockSessions(user.getId());
+        // The token to revoke: the one used, or the one given for it when that one never reached the client. Revoked in the
+        // database, not on the entity read above: two requests using the same token at once would both find it valid, and
+        // each get a new one
+        Long current = token.get().isRevoked() ? lostSuccessor(token.get(), now) : token.get().getId();
+        if (current == null || refreshTokenRepository.revokeIfActive(current, now) == 0) {
             LOGGER.warn("Revoked refresh token reused for user {}, revoking all its tokens", user.getId());
             refreshTokenRepository.revokeAllForUser(user.getId(), now);
             securityEvents.record(SecurityEvents.Kind.REFRESH_TOKEN_REUSED);
             return Optional.empty();
         }
+        if (token.get().isRevoked()) {
+            LOGGER.info("Refresh token of user {} used again, the one given for it having never served: replaced", user.getId());
+        }
 
-        return Optional.of(user);
+        String newToken = OpaqueTokens.generate("");
+        refreshTokenRepository.setReplacedBy(token.get().getId(), save(user, newToken).getId());
+        return Optional.of(new Rotated(user, newToken));
     }
 
+    /**
+     * The token given for a used one, when the client may never have got it. Only an active one is taken back: once it
+     * served, signed out or was closed with all the account's sessions, it is active no more.
+     *
+     * @return null when the used token is too old, or was revoked without being replaced (sign-out)
+     */
+    private static Long lostSuccessor(RefreshToken used, OffsetDateTime now) {
+        return used.getRevokedAt().isBefore(now.minus(ANSWER_LOST)) ? null : used.getReplacedBy();
+    }
+
+    /** Signs out: the token no longer renews anything, nor the one given for it when the client never got it */
     @Transactional
     public void revoke(String rawToken) {
-        refreshTokenRepository.findByTokenHash(OpaqueTokens.hash(rawToken))
-            .filter(token -> !token.isRevoked())
-            .ifPresent(token -> token.setRevokedAt(OffsetDateTime.now()));
+        OffsetDateTime now = OffsetDateTime.now();
+        refreshTokenRepository.findByTokenHash(OpaqueTokens.hash(rawToken)).ifPresent(token -> {
+            refreshTokenRepository.lockSessions(token.getUser().getId());
+            if (refreshTokenRepository.revokeIfActive(token.getId(), now) == 0) {
+                refreshTokenRepository.revokeSuccessor(token.getId(), now);
+            }
+        });
     }
 
     /** Sessions of the user still usable (not revoked, not expired): one per device signed in */
@@ -98,6 +138,7 @@ public class RefreshTokenService {
      */
     @Transactional
     public int revokeAll(User user) {
+        refreshTokenRepository.lockSessions(user.getId());
         return refreshTokenRepository.revokeAllForUser(user.getId(), OffsetDateTime.now());
     }
 

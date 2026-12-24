@@ -84,7 +84,8 @@ class SecurityIT extends IntegrationTest {
         Api admin = admin().api();
         long before = today(admin.get("/api/admin/stats/security").json(), "REFRESH_TOKEN_REUSED");
 
-        api.post("/api/token/refresh", Map.of("refreshToken", user.refreshToken()));
+        String next = api.post("/api/token/refresh", Map.of("refreshToken", user.refreshToken())).json().path("refreshToken").asString();
+        api.post("/api/token/refresh", Map.of("refreshToken", next));
         api.post("/api/token/refresh", Map.of("refreshToken", user.refreshToken()));
 
         assertThat(today(admin.get("/api/admin/stats/security").json(), "REFRESH_TOKEN_REUSED")).isEqualTo(before + 1);
