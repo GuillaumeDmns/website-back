@@ -336,6 +336,8 @@ class RealtimeIT extends IntegrationTest {
 
         assertThat(vehicles.status()).isEqualTo(200);
         assertThat(vehicles.json()).isEmpty();
+        // Asked again in a while only: nothing to see, and the quota is small
+        assertThat(maxAge(vehicles)).isBetween(200, 300);
     }
 
     @Test

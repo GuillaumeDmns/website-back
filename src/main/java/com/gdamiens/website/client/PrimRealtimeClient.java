@@ -104,7 +104,7 @@ public class PrimRealtimeClient extends PrimClient {
     }
 
     /**
-     * Vehicle journeys of a line with their next calls
+     * Vehicle journeys of a line with their next calls, none while it has none
      *
      * @param lineId IDFM line id ({@code C01371})
      */
@@ -117,12 +117,18 @@ public class PrimRealtimeClient extends PrimClient {
             .map(ServiceDelivery::getEstimatedTimetableDelivery)
             .filter(deliveries -> !deliveries.isEmpty())
             .map(deliveries -> deliveries.getFirst())
-            .map(EstimatedTimetableDelivery::getEstimatedJourneyVersionFrame)
+            .map(PrimRealtimeClient::journeys)
+            .orElseThrow(() -> new CustomException("IDFM response body does not contain any journey", HttpStatus.INTERNAL_SERVER_ERROR)),
+            madeAt(delivery));
+    }
+
+    /** The journeys of a line's answer: none when it gives no frame or an empty one, null when it says it failed */
+    static List<EstimatedVehicleJourney> journeys(EstimatedTimetableDelivery delivery) {
+        return Optional.ofNullable(delivery.getEstimatedJourneyVersionFrame())
             .filter(frames -> !frames.isEmpty())
             .map(frames -> frames.getFirst())
             .map(EstimatedJourneyVersionFrame::getEstimatedVehicleJourney)
-            .orElseThrow(() -> new CustomException("IDFM response body does not contain any journey", HttpStatus.INTERNAL_SERVER_ERROR)),
-            madeAt(delivery));
+            .orElse("false".equalsIgnoreCase(delivery.getStatus()) ? null : List.of());
     }
 
     /** When PRIM made an answer */

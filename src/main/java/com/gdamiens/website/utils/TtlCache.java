@@ -1,6 +1,8 @@
 package com.gdamiens.website.utils;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -8,6 +10,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 /**
  * Small in-memory cache whose entries expire after a fixed duration, or when the value itself says something new is to
@@ -22,9 +25,21 @@ public class TtlCache<K, V> {
 
     private final Map<K, Entry<V>> entries = new ConcurrentHashMap<>();
 
+    private final LongSupplier nanoTime;
+
     public TtlCache(Duration ttl, int maxSize) {
+        this(ttl, maxSize, System::nanoTime);
+    }
+
+    /** Entries expiring by [clock], for what is told the time by it */
+    public TtlCache(Duration ttl, int maxSize, Clock clock) {
+        this(ttl, maxSize, () -> Duration.between(Instant.EPOCH, clock.instant()).toNanos());
+    }
+
+    private TtlCache(Duration ttl, int maxSize, LongSupplier nanoTime) {
         this.ttl = ttl;
         this.maxSize = maxSize;
+        this.nanoTime = nanoTime;
     }
 
     public V get(K key, Function<K, V> loader) {
@@ -50,7 +65,7 @@ public class TtlCache<K, V> {
     /** How long the value kept for [key] is still good for, empty when there is none or it has expired */
     public Optional<Duration> goodFor(K key) {
         Entry<V> entry = entries.get(key);
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         if (entry == null || !entry.value.isDone() || entry.isExpired(now, ttl)) {
             return Optional.empty();
         }
@@ -58,7 +73,7 @@ public class TtlCache<K, V> {
     }
 
     private V get(K key, Function<K, V> loader, Duration ttl, Function<V, Duration> goodFor) {
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         Entry<V> entry = entries.compute(key, (k, existing) ->
             existing != null && !existing.isExpired(now, ttl) ? existing : new Entry<>(new CompletableFuture<>(), now));
 
@@ -68,7 +83,7 @@ public class TtlCache<K, V> {
 
         try {
             V loaded = loader.apply(key);
-            entry.renewedAt = System.nanoTime() + goodFor.apply(loaded).toNanos();
+            entry.renewedAt = nanoTime.getAsLong() + goodFor.apply(loaded).toNanos();
             entry.value.complete(loaded);
         } catch (RuntimeException e) {
             entries.remove(key, entry);
@@ -99,7 +114,7 @@ public class TtlCache<K, V> {
     }
 
     private void evictExpired() {
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         entries.values().removeIf(entry -> entry.isExpired(now, ttl));
         if (entries.size() > maxSize) {
             entries.clear();

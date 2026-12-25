@@ -16,6 +16,8 @@ import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.controller.object.v2.Vehicle;
 import com.gdamiens.website.controller.object.v2.VehicleCall;
 import com.gdamiens.website.controller.object.v2.VehicleRun;
+import com.gdamiens.website.exceptions.PrimUnavailableException;
+import com.gdamiens.website.exceptions.QuotaExceededException;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.repository.NetworkRepository.ScheduledCallRow;
@@ -105,7 +107,7 @@ class VehicleServiceTest {
 
     private final NetworkVehicleFeed networkFeed = new NetworkVehicleFeed(prim, pacing, clock, new ApplicationProperties(), new TaskJournal(clock));
 
-    private final VehicleService service = new VehicleService(prim, networkService, networkRepository, trafficService, pacing, networkFeed);
+    private final VehicleService service = new VehicleService(prim, networkService, networkRepository, trafficService, pacing, networkFeed, clock);
 
     @BeforeEach
     void network() {
@@ -245,6 +247,50 @@ class VehicleServiceTest {
 
         assertThat(single(service.getVehicles(TRAIN_LINE)).id()).isEqualTo("SNCF-1");
         verify(prim, times(2)).getEstimatedVehicleJourneys(TRAIN_LINE);
+    }
+
+    @Test
+    void aLineWithoutAnyJourneyIsAskedAgainAfterFiveMinutes() {
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(List.of(), null));
+
+        for (int seconds = 0; seconds < 300; seconds += 31) {
+            assertThat(service.getVehicles(TRAIN_LINE)).isEmpty();
+            // The apps wait as long
+            assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LONGEST.minusSeconds(seconds));
+            clock.advance(Duration.ofSeconds(31));
+        }
+        verify(prim).getEstimatedVehicleJourneys(TRAIN_LINE);
+
+        // Its first vehicle of the day: followed as closely as any other
+        feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
+        assertThat(service.getVehicles(TRAIN_LINE)).hasSize(1);
+        assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LINE_SHORTEST);
+        clock.advance(Duration.ofSeconds(32));
+        service.getVehicles(TRAIN_LINE);
+        verify(prim, times(3)).getEstimatedVehicleJourneys(TRAIN_LINE);
+    }
+
+    @Test
+    void aLineWhoseVehiclesAreMissingFromOneAnswerIsAskedAgainAsSoon() {
+        feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
+        service.getVehicles(TRAIN_LINE);
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(List.of(), null));
+
+        assertThat(reload(TRAIN_LINE)).hasSize(1);
+
+        assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LINE_SHORTEST);
+    }
+
+    @Test
+    void aLinePrimDidNotAnswerForIsTriedAgainAsSoon() {
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(List.of(), null))
+            .thenThrow(new PrimUnavailableException("down"), new QuotaExceededException("used up", QuotaExceededException.QUOTA_EXHAUSTED));
+        service.getVehicles(TRAIN_LINE);
+
+        assertThat(reload(TRAIN_LINE)).isEmpty();
+        assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LINE_SHORTEST);
+        assertThat(reload(TRAIN_LINE)).isEmpty();
+        assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LINE_SHORTEST);
     }
 
     @Test

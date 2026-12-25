@@ -46,6 +46,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -195,7 +196,7 @@ public class VehicleService {
      * As long as {@link VehiclePacing} says at each call: until PRIM has a new answer for the line (31 s), longer as the
      * day's estimated-timetable quota goes
      */
-    private final TtlCache<String, List<Vehicle>> cache = new TtlCache<>(VehiclePacing.LONGEST, 500);
+    private final TtlCache<String, List<Vehicle>> cache;
 
     /** Vehicles placed from a network snapshot: once per line and snapshot */
     private final TtlCache<NetworkKey, List<Vehicle>> networkCache = new TtlCache<>(Duration.ofMinutes(3), 1000);
@@ -216,8 +217,12 @@ public class VehicleService {
 
     private final NetworkVehicleFeed networkFeed;
 
+    private final Clock clock;
+
     public VehicleService(PrimRealtimeClient primRealtimeClient, NetworkService networkService, NetworkRepository networkRepository,
-                          TrafficService trafficService, VehiclePacing pacing, NetworkVehicleFeed networkFeed) {
+                          TrafficService trafficService, VehiclePacing pacing, NetworkVehicleFeed networkFeed, Clock clock) {
+        this.clock = clock;
+        this.cache = new TtlCache<>(VehiclePacing.LONGEST, 500, clock);
         this.pacing = pacing;
         this.networkFeed = networkFeed;
         this.primRealtimeClient = primRealtimeClient;
@@ -300,7 +305,7 @@ public class VehicleService {
             return Optional.empty();
         }
         Map<String, String> stopAreas = stopAreas(journeys);
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Vehicle asked = vehicleId == null ? null : vehicles.stream().filter(v -> v.id().equals(vehicleId)).findFirst().orElse(null);
         EstimatedVehicleJourney journey = null;
         if (vehicleId != null) {
@@ -404,11 +409,11 @@ public class VehicleService {
         Map<String, String> names = new HashMap<>();
         detail.get().directions().forEach(direction -> direction.branches()
             .forEach(branch -> branch.stops().forEach(stop -> names.putIfAbsent(stop.id(), stop.name()))));
-        Map<String, Duration> rides = rides(lineId, Instant.now());
+        Map<String, Duration> rides = rides(lineId, clock.instant());
         Set<String> closed = trafficService.getClosedStops(lineId);
         Map<String, String> destinations = DestinationNames.of(detail.get());
         Previous last = previous.get(lineId);
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         return vehicles.stream()
             // Where they are now, not when the line was last loaded: the apps move them along from there
             .map(vehicle -> last == null ? vehicle : vehicle.withProgress(progressAt(vehicle, last.at(), now)))
@@ -577,7 +582,7 @@ public class VehicleService {
     private List<DepartedRide> departed(List<EstimatedVehicleJourney> raw, String stopAreaId) {
         List<EstimatedVehicleJourney> journeys = withoutCopies(raw);
         Map<String, String> stopAreas = stopAreas(journeys);
-        Instant since = Instant.now().minus(DEPARTED_FOR);
+        Instant since = clock.instant().minus(DEPARTED_FOR);
         List<DepartedRide> departed = new ArrayList<>();
         for (EstimatedVehicleJourney journey : journeys) {
             String number = Stream.concat(
@@ -686,6 +691,8 @@ public class VehicleService {
         if (detail.isEmpty()) {
             return List.of();
         }
+        // Until PRIM has answered: a failure is tried again as soon as usual
+        pacing.silent(lineId, false);
         List<EstimatedVehicleJourney> journeys;
         try {
             journeys = withoutCopies(journeysSource.get());
@@ -703,7 +710,7 @@ public class VehicleService {
 
         Map<String, String> quayStopAreas = stopAreas(journeys);
 
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         List<Run> runs = journeys.stream().map(journey -> toRun(journey, quayStopAreas, now)).filter(run -> !run.calls().isEmpty()).toList();
 
         // Without the odd call of another train, to tell vehicle journeys from journeys mixing vehicles
@@ -727,6 +734,8 @@ public class VehicleService {
             ? fromStops(detail.get(), runs, rides(lineId, now), closed, now)
             : fromJourneys(detail.get(), journeysOnly, schedules(lineId, now), closed, now);
         vehicles = withPrevious(lineId, vehicles, perStop, now);
+        // Not at the first answer missing the vehicles there were
+        pacing.silent(lineId, journeys.isEmpty() && vehicles.isEmpty());
         log.info("{} vehicles on line {} ({} journeys from the {} feed, {})", vehicles.size(), lineId, journeys.size(), source,
             perStop ? "passages per stop" : "vehicle journeys, %d stray calls and %d terminus slots left out".formatted(
                 callCount(runs) - callCount(straight), straight.size() - journeysOnly.size()));

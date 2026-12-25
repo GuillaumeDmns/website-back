@@ -48,8 +48,8 @@ public class VehiclePacing {
     static final double RESERVE = 0.15;
 
     /**
-     * A line asked within this long is being watched: the apps ask again within 90 s at most while they show it. Longer,
-     * a line looked at for a moment went on costing requests nobody saw
+     * A line asked within this long is being watched: the apps ask again within 90 s at most while they show it
+     * (but a {@link #silent} one). Longer, a line looked at for a moment went on costing requests nobody saw
      */
     static final Duration WATCHED = Duration.ofSeconds(100);
 
@@ -64,6 +64,9 @@ public class VehiclePacing {
 
     /** When each line was last asked for */
     private final Map<String, Instant> watched = new ConcurrentHashMap<>();
+
+    /** Lines PRIM gave no journey for at their last answer: a bus at night, a line without real time */
+    private final Set<String> silent = ConcurrentHashMap.newKeySet();
 
     /** The lines of the network feed's last snapshot, and when it was taken */
     private volatile Network network;
@@ -124,12 +127,24 @@ public class VehiclePacing {
     }
 
     /**
+     * Whether PRIM has just answered without any journey for {@code lineId} (not when it didn't answer): asked alone again
+     * after {@link #LONGEST} only, a page left open on it costing a request every 31 s for nothing otherwise
+     */
+    public void silent(String lineId, boolean without) {
+        if (without) {
+            silent.add(lineId);
+        } else {
+            silent.remove(lineId);
+        }
+    }
+
+    /**
      * @return how old the vehicles of {@code lineId}, asked alone, may be before PRIM is asked again, the line counted
      * as watched
      */
     public Duration interval(String lineId) {
         watch(lineId);
-        return interval(LINE_SHORTEST, LONGEST);
+        return silent.contains(lineId) ? LONGEST : interval(LINE_SHORTEST, LONGEST);
     }
 
     /** @return how old the network feed may be before PRIM is asked again */
