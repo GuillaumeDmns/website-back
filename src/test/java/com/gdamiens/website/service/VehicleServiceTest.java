@@ -271,6 +271,54 @@ class VehicleServiceTest {
     }
 
     @Test
+    void theJourneyOfAnOldAnswerIsNotGivenOncePrimNoLongerAnswers() {
+        JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)))));
+        ObjectNode recorded = ((ObjectNode) journeys(root).get(0)).putObject("RecordedCalls").putArray("RecordedCall").addObject();
+        recorded.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:6:");
+        recorded.put("ActualDepartureTime", at(-3).toString());
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenReturn(new PrimAnswer<>(parse(root), null))
+            .thenThrow(new PrimUnavailableException("down"));
+        assertThat(service.getRun(TRAIN_LINE, null, M.id(), "123457", null)).isPresent();
+
+        // Down for a minute: what it said last still helps
+        clock.advance(Duration.ofMinutes(1));
+        assertThat(service.getRun(TRAIN_LINE, null, M.id(), "123457", null)).isPresent();
+        assertThat(service.getDeparted(TRAIN_LINE, N1.id())).hasSize(1);
+
+        clock.advance(Duration.ofMinutes(5));
+        assertThat(service.getRun(TRAIN_LINE, null, M.id(), "123457", null)).isEmpty();
+        assertThat(service.getDeparted(TRAIN_LINE, N1.id())).isEmpty();
+    }
+
+    @Test
+    void aLineNobodyAsksAnymoreIsForgotten() {
+        feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
+        feed(METRO_LINE, metro(call(S2, 1), call(S3, 3)));
+        service.getVehicles(TRAIN_LINE);
+        assertThat(service.linesKept()).containsExactly(TRAIN_LINE);
+
+        clock.advance(Duration.ofMinutes(10).plusSeconds(1));
+        service.getVehicles(METRO_LINE);
+
+        assertThat(service.linesKept()).containsExactly(METRO_LINE);
+    }
+
+    @Test
+    void aVehicleKeepsItsIdWhenItsLineIsAskedEveryFiveMinutes() {
+        // The slowest pace: the journey's ref changed meanwhile, its scheduled start and destination did not
+        trip("T-N", "123457", N1, -6, N2, -2, M, 8, A, 11, P, 15);
+        feed(train("REF-1", null, call(M, 8), call(A, 11), call(P, 15)),
+            journey -> journey.put("OriginAimedDepartureTime", at(-6).toString()));
+        assertThat(single(service.getVehicles(TRAIN_LINE)).id()).isEqualTo("REF-1");
+
+        clock.advance(VehiclePacing.LONGEST.plusSeconds(1));
+        feed(train("REF-2", null, call(M, 8), call(A, 11), call(P, 15)),
+            journey -> journey.put("OriginAimedDepartureTime", at(-6).toString()));
+
+        assertThat(single(service.getVehicles(TRAIN_LINE)).id()).isEqualTo("REF-1");
+    }
+
+    @Test
     void aLineWhoseVehiclesAreMissingFromOneAnswerIsAskedAgainAsSoon() {
         feed(train("SNCF-1", "123457", call(M, 2), call(A, 5), call(P, 9)));
         service.getVehicles(TRAIN_LINE);
