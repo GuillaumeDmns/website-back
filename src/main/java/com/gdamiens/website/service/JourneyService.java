@@ -284,7 +284,7 @@ public class JourneyService {
         double walkingSpeed = chosenSpeed == null ? 1.12 : chosenSpeed;
         JourneyPoint origin = place(query.from(), from);
         JourneyPoint destination = place(query.to(), to);
-        RidePath ridePath = rideCache.get(take.id() + "|" + leave.id(), key -> ridePath(take, leave));
+        RidePath ridePath = ridePath(take, leave);
         int rideDuration = Math.max(60, (int) Math.round(ridePath.length() / BIKE_SPEED));
         List<JourneySection> parts = List.of(
             walk(origin, stationPoint(take), walkingSpeed),
@@ -322,21 +322,42 @@ public class JourneyService {
     private record RidePath(int length, List<double[]> shape) {
     }
 
-    /** Navitia's walking path between the stations (bike routing is missing from PRIM), else the straight line */
+    /**
+     * Navitia's walking path between the stations (bike routing is missing from PRIM), kept a day, else the straight
+     * line: kept too when Navitia has no path, never when it failed (down, or the guests' share of its quota used up)
+     */
     private RidePath ridePath(BikeStation take, BikeStation leave) {
         try {
-            JsonNode journey = navitiaClient.planWalkingPath(take.lon() + ";" + take.lat(), leave.lon() + ";" + leave.lat(), null, null)
-                .path("journeys").path(0);
-            List<JourneySection> sections = journey.isMissingNode() ? List.of() : NavitiaJourneys.toJourney(journey, Map.of()).sections();
-            if (!sections.isEmpty()) {
-                List<double[]> shape = sections.stream().flatMap(section -> section.shape().stream()).toList();
-                int length = sections.stream().mapToInt(section -> Optional.ofNullable(section.length())
-                    .orElse((int) Math.round(section.duration() * 1.1))).sum();
-                return new RidePath(length, shape);
-            }
+            return rideCache.get(take.id() + "|" + leave.id(), key -> walkingPath(take, leave).orElseGet(() -> straightLine(take, leave)));
         } catch (RuntimeException e) {
             LOGGER.warn("Vélib ride path unavailable: {}", e.getMessage());
+            return straightLine(take, leave);
         }
+    }
+
+    /** Navitia's walking path between the stations, empty when it has none */
+    private Optional<RidePath> walkingPath(BikeStation take, BikeStation leave) {
+        JsonNode response;
+        try {
+            response = navitiaClient.planWalkingPath(take.lon() + ";" + take.lat(), leave.lon() + ";" + leave.lat(), null, null);
+        } catch (NavitiaException e) {
+            if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
+                return Optional.empty();
+            }
+            throw e;
+        }
+        JsonNode journey = response.path("journeys").path(0);
+        List<JourneySection> sections = journey.isMissingNode() ? List.of() : NavitiaJourneys.toJourney(journey, Map.of()).sections();
+        if (sections.isEmpty()) {
+            return Optional.empty();
+        }
+        List<double[]> shape = sections.stream().flatMap(section -> section.shape().stream()).toList();
+        int length = sections.stream().mapToInt(section -> Optional.ofNullable(section.length())
+            .orElse((int) Math.round(section.duration() * 1.1))).sum();
+        return Optional.of(new RidePath(length, shape));
+    }
+
+    private static RidePath straightLine(BikeStation take, BikeStation leave) {
         return new RidePath(walkingLength(take.lat(), take.lon(), leave.lat(), leave.lon()),
             List.of(new double[]{take.lon(), take.lat()}, new double[]{leave.lon(), leave.lat()}));
     }
