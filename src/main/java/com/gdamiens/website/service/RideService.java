@@ -87,7 +87,7 @@ public class RideService {
     /** Each entry good as long as its boarding stop's departures: kept 30 s more, they would be up to a minute old */
     private final TtlCache<Key, List<Ride>> cache = new TtlCache<>(Duration.ofSeconds(35), 5000);
 
-    /** Scheduled rides between two stop areas over a service day */
+    /** Scheduled rides between two stop areas over a GTFS day */
     private final TtlCache<DayKey, List<ScheduledRide>> dayCache = new TtlCache<>(Duration.ofHours(6), 5000);
 
     /** Service days whose rides are looked for after the current one */
@@ -138,7 +138,7 @@ public class RideService {
         ZonedDateTime base = Optional.ofNullable(key.after()).orElse(now).atZone(ParisTime.ZONE);
         int baseSeconds = base.toLocalTime().toSecondOfDay();
         List<ScheduledRideRow> rows = networkRepository.findScheduledRides(IDFMRoute.toRouteId(key.lineId()), key.fromId(), key.toId(),
-            base.toLocalDate(), baseSeconds - 3600, baseSeconds + 3 * 3600, true);
+            base.toLocalDate(), baseSeconds - 3600, baseSeconds + 3 * 3600);
         List<Scheduled> scheduled = rows.stream()
             .filter(row -> !row.detour())
             .map(row -> new Scheduled(row.headsign(), DepartureService.isTrainNumber(row.tripShortName()) ? row.tripShortName() : null, row.terminus(), ParisTime.ofServiceDay(row.serviceDate(), row.departureSeconds()),
@@ -198,38 +198,63 @@ public class RideService {
 
     /**
      * First and last scheduled rides from [fromId] to [toId] of the service day running at [now] (the previous one
-     * while its last trips still run after midnight; the next one once it is over), and the first ride of the
-     * following service day. GTFS only.
+     * while its last trips still run after midnight; the next one once it is over), and the first ride after them (of the
+     * following service day). GTFS only.
      */
     public RideSpan getSpan(String lineId, String fromId, String toId, Instant now) {
-        LocalDate today = now.atZone(ParisTime.ZONE).toLocalDate();
-        LocalDate current = null;
-        List<ScheduledRide> rides = List.of();
-        for (LocalDate day = today.minusDays(1); day.isBefore(today.plusDays(NEXT_DAYS)); day = day.plusDays(1)) {
-            rides = scheduledDay(lineId, fromId, toId, day);
-            if (!rides.isEmpty() && !rides.getLast().departure().isBefore(now)) {
-                current = day;
-                break;
+        LocalDate today = ParisTime.serviceDayAt(now);
+        LocalDate current = today;
+        List<ScheduledRide> rides = serviceDay(lineId, fromId, toId, today);
+        // Before its first ride, the night before's last ones may still run (a night bus until 6:14)
+        if (rides.isEmpty() || rides.getFirst().departure().isAfter(now)) {
+            List<ScheduledRide> night = serviceDay(lineId, fromId, toId, today.minusDays(1));
+            if (!over(night, now)) {
+                current = today.minusDays(1);
+                rides = night;
             }
         }
-        if (current == null) {
-            return new RideSpan(null, null, null);
+        while (over(rides, now)) {
+            current = current.plusDays(1);
+            if (current.isAfter(today.plusDays(NEXT_DAYS))) {
+                return new RideSpan(null, null, null);
+            }
+            rides = serviceDay(lineId, fromId, toId, current);
         }
+        Instant last = rides.getLast().departure();
         ScheduledRide next = null;
-        for (LocalDate day = current.plusDays(1); next == null && !day.isAfter(current.plusDays(NEXT_DAYS)); day = day.plusDays(1)) {
-            next = scheduledDay(lineId, fromId, toId, day).stream().findFirst().orElse(null);
+        for (LocalDate day = current; next == null && day.isBefore(current.plusDays(NEXT_DAYS)); day = day.plusDays(1)) {
+            next = withNextDay(lineId, fromId, toId, day).stream().filter(ride -> ride.departure().isAfter(last)).findFirst().orElse(null);
         }
         return new RideSpan(rides.getFirst(), rides.getLast(), next);
     }
 
+    private static boolean over(List<ScheduledRide> rides, Instant now) {
+        return rides.isEmpty() || rides.getLast().departure().isBefore(now);
+    }
+
+    /** Scheduled rides of the service day [date], after midnight included whatever the GTFS day they are on; earliest first */
+    private List<ScheduledRide> serviceDay(String lineId, String fromId, String toId, LocalDate date) {
+        List<ScheduledRide> rides = withNextDay(lineId, fromId, toId, date);
+        ServiceDay service = ServiceDay.of(date, rides.stream().map(ScheduledRide::departure).toList());
+        return rides.stream().filter(ride -> service.holds(ride.departure())).toList();
+    }
+
+    /** Scheduled rides of the GTFS days [date] and the next one, earliest first */
+    private List<ScheduledRide> withNextDay(String lineId, String fromId, String toId, LocalDate date) {
+        return Stream.of(date, date.plusDays(1))
+            .flatMap(day -> scheduledDay(lineId, fromId, toId, day).stream())
+            .sorted(Comparator.comparing(ScheduledRide::departure))
+            .toList();
+    }
+
     /**
-     * Scheduled rides of the line from [fromId] to [toId] over the service day [date] (times past midnight included),
-     * earliest first; GTFS only, cached
+     * Scheduled rides of the line from [fromId] to [toId] on the GTFS day [date], earliest first: its times past 24:00
+     * included, but a train leaving at 0:20 is often on the next day; GTFS only, cached
      */
     public List<ScheduledRide> scheduledDay(String lineId, String fromId, String toId, LocalDate date) {
-        return dayCache.get(new DayKey(lineId, fromId, toId, date), key -> networkRepository.findScheduledRides(
-                IDFMRoute.toRouteId(key.lineId()), key.fromId(), key.toId(), key.date(), 0, 48 * 3600, false).stream()
-            .filter(row -> row.serviceDate().equals(key.date()) && !row.detour())
+        return dayCache.get(new DayKey(lineId, fromId, toId, date), key -> networkRepository.findRidesOfDay(
+                IDFMRoute.toRouteId(key.lineId()), key.fromId(), key.toId(), key.date()).stream()
+            .filter(row -> !row.detour())
             .map(row -> new ScheduledRide(ParisTime.ofServiceDay(row.serviceDate(), row.departureSeconds()),
                 ParisTime.ofServiceDay(row.serviceDate(), row.arrivalSeconds()),
                 Optional.ofNullable(row.terminus()).orElse(row.headsign()),

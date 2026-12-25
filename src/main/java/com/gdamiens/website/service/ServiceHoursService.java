@@ -24,7 +24,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -47,12 +46,6 @@ public class ServiceHoursService {
 
     /** Share of the gaps between departures left out at each end of the usual range (the odd longer or shorter one) */
     private static final double OUTLIERS = 0.2;
-
-    /** Time of the service day at which the next one starts, as {@code MobilityController.serviceDay} */
-    private static final int DAY_TURN = 3 * 3600;
-
-    /** Shortest break between two service days of a direction */
-    private static final Duration MIN_BREAK = Duration.ofHours(2);
 
     /** Shortest gap that splits the departures of a period, when twice its usual one is shorter */
     private static final Duration MIN_HOLE = Duration.ofMinutes(30);
@@ -131,15 +124,12 @@ public class ServiceHoursService {
         }
         List<ServiceDirection> directions = new ArrayList<>();
         byKey.values().forEach(entries -> {
-            List<Instant> departures = serviceDayDepartures(date, entries.stream().map(TimetableEntry::time).toList());
-            if (departures.isEmpty()) {
-                return;
-            }
+            ServiceDay service = ServiceDay.of(date, entries.stream().map(TimetableEntry::time).toList());
             List<String> destinations = entries.stream()
-                .filter(entry -> !entry.time().isBefore(departures.getFirst()) && !entry.time().isAfter(departures.getLast()))
+                .filter(entry -> service.holds(entry.time()))
                 .map(TimetableEntry::destination)
                 .toList();
-            summarize(date, departures).ifPresent(summary -> directions.add(new ServiceDirection(mostServed(destinations), null, null,
+            summarize(date, service.departures()).ifPresent(summary -> directions.add(new ServiceDirection(mostServed(destinations), null, null,
                 summary.first(), summary.last(), summary.frequencies())));
         });
         return directions;
@@ -189,15 +179,12 @@ public class ServiceHoursService {
             Map<Trip, Instant> departureOf = new LinkedHashMap<>();
             trips.forEach(trip -> trip.calls().stream().filter(call -> call.pickup() && call.stopAreaId().equals(busiest.get())).findFirst()
                 .ifPresent(call -> departureOf.put(trip, ParisTime.ofServiceDay(trip.day(), call.departureSeconds()))));
-            List<Instant> departures = serviceDayDepartures(date, departureOf.values());
-            if (departures.isEmpty()) {
-                return;
-            }
+            ServiceDay service = ServiceDay.of(date, departureOf.values());
             List<String> destinations = departureOf.entrySet().stream()
-                .filter(entry -> !entry.getValue().isBefore(departures.getFirst()) && !entry.getValue().isAfter(departures.getLast()))
+                .filter(entry -> service.holds(entry.getValue()))
                 .map(entry -> Optional.ofNullable(stops.get(entry.getKey().terminus())).map(StopRef::name).orElse(""))
                 .toList();
-            summarize(date, departures).ifPresent(summary -> directions.add(new ServiceDirection(mostServed(destinations), index,
+            summarize(date, service.departures()).ifPresent(summary -> directions.add(new ServiceDirection(mostServed(destinations), index,
                 stops.get(busiest.get()), summary.first(), summary.last(), summary.frequencies())));
         });
         return directions;
@@ -243,62 +230,6 @@ public class ServiceHoursService {
             .limit(NAMED_DESTINATIONS)
             .map(Map.Entry::getKey)
             .collect(Collectors.joining(" / "));
-    }
-
-    /**
-     * The departures of the service day [date] among those of the GTFS days [date] and the day after, which overlap: a
-     * train leaving at 0:20 is often on the next day's timetable, though it ends this evening's service, and a night bus
-     * leaving from 0:30 to 5:30 is there too. The service day runs from the end of the direction's longest break
-     * (without departures) ending between 3:00 and 3:00 the next day (as {@code serviceDay} turns), to the start of the
-     * longest one ending in the following 24 hours. A break is 2 hours at least and half the longest one seen: the
-     * tail of the night before is no service day of its own.
-     *
-     * @param departures departures of the GTFS days [date] and [date] + 1
-     * @return in time order, empty when the direction has no service that day
-     */
-    static List<Instant> serviceDayDepartures(LocalDate date, Collection<Instant> departures) {
-        List<Instant> sorted = departures.stream().distinct().sorted().toList();
-        int n = sorted.size();
-        if (n == 0) {
-            return List.of();
-        }
-        Instant dayStart = ParisTime.ofServiceDay(date, DAY_TURN);
-        Instant nextDayStart = ParisTime.ofServiceDay(date.plusDays(1), DAY_TURN);
-        Instant followingDayStart = ParisTime.ofServiceDay(date.plusDays(2), DAY_TURN);
-
-        // Break i ends at departure i: none known before the first one, as long as can be; break n is after the last
-        // departure, until the GTFS day after the next one could start
-        long[] lengths = new long[n + 1];
-        Instant[] ends = new Instant[n + 1];
-        lengths[0] = Long.MAX_VALUE;
-        ends[0] = sorted.getFirst();
-        long longest = 0;
-        for (int i = 1; i < n; i++) {
-            lengths[i] = Duration.between(sorted.get(i - 1), sorted.get(i)).toSeconds();
-            ends[i] = sorted.get(i);
-            longest = Math.max(longest, lengths[i]);
-        }
-        ends[n] = ParisTime.ofServiceDay(date.plusDays(2), 0);
-        lengths[n] = Duration.between(sorted.getLast(), ends[n]).toSeconds();
-        long least = Math.max(MIN_BREAK.toSeconds(), longest / 2);
-
-        int start = longestBreak(lengths, ends, 0, n - 1, dayStart, nextDayStart, least);
-        if (start < 0) {
-            return List.of();
-        }
-        int end = longestBreak(lengths, ends, start + 1, n, nextDayStart, followingDayStart, least);
-        return sorted.subList(start, end < 0 ? n : end);
-    }
-
-    /** Index of the longest break among [from, to] ending within [after, before) and at least [least] long, -1 without */
-    private static int longestBreak(long[] lengths, Instant[] ends, int from, int to, Instant after, Instant before, long least) {
-        int best = -1;
-        for (int i = from; i <= to; i++) {
-            if (!ends[i].isBefore(after) && ends[i].isBefore(before) && lengths[i] >= least && (best < 0 || lengths[i] > lengths[best])) {
-                best = i;
-            }
-        }
-        return best;
     }
 
     /** First and last departures of a service day, and the frequency per period */

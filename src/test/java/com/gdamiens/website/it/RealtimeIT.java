@@ -3,7 +3,9 @@ package com.gdamiens.website.it;
 import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.client.StopCall;
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
+import com.gdamiens.website.controller.object.v2.RideSpan;
 import com.gdamiens.website.service.NetworkVehicleFeed;
+import com.gdamiens.website.service.RideService;
 import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.ExternalApis;
 import com.gdamiens.website.support.FakeServer.Response;
@@ -38,6 +40,9 @@ class RealtimeIT extends IntegrationTest {
 
     @Autowired
     private NetworkVehicleFeed networkVehicleFeed;
+
+    @Autowired
+    private RideService rideService;
 
     private Api user;
 
@@ -527,5 +532,40 @@ class RealtimeIT extends IntegrationTest {
         assertThat(none.has("last")).isTrue();
         assertThat(user.get("/api/v2/lines/C01742/rides/span?from=IDFM:70001&to=IDFM:70008").json().has("last")).isFalse();
         assertThat(user.get("/api/v2/lines/C99999/rides/span?from=IDFM:70001&to=IDFM:70003").status()).isEqualTo(404);
+    }
+
+    @Test
+    void endsTheNightWithTheRidesOfTheNextDaysCalendar() {
+        // The 178: 0:20 and 0:49 are on the next day's calendar, as IDFM does for the trains (the L's 0:20 and 0:49)
+        LocalDate day = LocalDate.of(2026, 12, 4);
+        for (int now : List.of(22 * 3600, 24 * 3600 + 5 * 60, 24 * 3600 + 25 * 60)) {
+            RideSpan span = rideService.getSpan(MiniGtfs.BUS_178, MiniGtfs.FAUBOURG_DE_L_ARCHE, MiniGtfs.GABRIEL_PERI, ParisTime.ofServiceDay(day, now));
+
+            assertThat(span.first().departure()).as("first at %d", now).isEqualTo(ParisTime.ofServiceDay(day, 6 * 3600));
+            assertThat(span.last().departure()).as("last at %d", now).isEqualTo(ParisTime.ofServiceDay(day, 24 * 3600 + 49 * 60));
+            assertThat(span.last().arrival()).isEqualTo(ParisTime.ofServiceDay(day, 24 * 3600 + 59 * 60));
+            assertThat(span.next().departure()).as("next at %d", now).isEqualTo(ParisTime.ofServiceDay(day.plusDays(1), 6 * 3600));
+        }
+
+        // Once it has left, the next day's
+        RideSpan over = rideService.getSpan(MiniGtfs.BUS_178, MiniGtfs.FAUBOURG_DE_L_ARCHE, MiniGtfs.GABRIEL_PERI, ParisTime.ofServiceDay(day, 25 * 3600));
+        assertThat(over.first().departure()).isEqualTo(ParisTime.ofServiceDay(day.plusDays(1), 6 * 3600));
+        assertThat(over.last().departure()).isEqualTo(ParisTime.ofServiceDay(day.plusDays(1), 24 * 3600 + 49 * 60));
+    }
+
+    @Test
+    void neverEndsTheNightOfALineRunningAllNight() {
+        // The 341, every 15 min from 3:00 to 2:30 the next night: at any time, the ride after its last one follows it
+        LocalDate day = LocalDate.of(2026, 12, 4);
+        for (int now : List.of(12 * 3600, 23 * 3600, 25 * 3600, 26 * 3600 + 45 * 60)) {
+            RideSpan span = rideService.getSpan(MiniGtfs.BUS_341, MiniGtfs.PEREIRE, MiniGtfs.ETOILE, ParisTime.ofServiceDay(day, now));
+
+            assertThat(Duration.between(span.last().departure(), span.next().departure())).as("at %d", now).isEqualTo(Duration.ofMinutes(30));
+        }
+        // The Noctilien stops in the morning
+        RideSpan night = rideService.getSpan(MiniGtfs.NOCTILIEN_11, MiniGtfs.CHATELET, MiniGtfs.NATION, ParisTime.ofServiceDay(day, 28 * 3600));
+        assertThat(night.first().departure()).isEqualTo(ParisTime.ofServiceDay(day, 24 * 3600 + 1800));
+        assertThat(night.last().departure()).isEqualTo(ParisTime.ofServiceDay(day, 29 * 3600 + 1800));
+        assertThat(night.next().departure()).isEqualTo(ParisTime.ofServiceDay(day.plusDays(1), 24 * 3600 + 1800));
     }
 }

@@ -76,16 +76,27 @@ public class NetworkRepository {
 
     private static final String STOP_AREA_COLUMNS = "p.stop_id, p.stop_name, p.stop_lat, p.stop_lon";
 
+    /** Query {@code days} of {@link #SERVICE_DAYS}: the GTFS day {@code :today} alone, from {@code :from} to {@code :to} seconds */
+    private static final String ONE_DAY = """
+                  SELECT CAST(:today AS date) AS service_date, make_interval(secs => :from) AS lo, make_interval(secs => :to) AS hi
+        """;
+
     /**
-     * CTEs {@code days} (service days {@code :today} and the day before, whose trips may still run after midnight, with
-     * the window {@code :from}..{@code :to} seconds after midnight of today expressed on each) and {@code active}
-     * (services running on each of them, calendar and exceptions), for the queries of upcoming trips
+     * Query {@code days} of {@link #SERVICE_DAYS}: {@code :today} and the day before, whose trips may still run after
+     * midnight, with the window {@code :from}..{@code :to} seconds after midnight of today expressed on each
+     */
+    private static final String DAYS_AROUND = ONE_DAY + """
+                  UNION ALL
+                  SELECT CAST(:today AS date) - 1, make_interval(secs => :from + 86400), make_interval(secs => :to + 86400)
+        """;
+
+    /**
+     * CTEs {@code days} ({@link #ONE_DAY} or {@link #DAYS_AROUND}) and {@code active} (services running on each of them,
+     * calendar and exceptions), for the queries of upcoming trips
      */
     private static final String SERVICE_DAYS = """
                 WITH days AS (
-                  SELECT CAST(:today AS date) AS service_date, make_interval(secs => :from) AS lo, make_interval(secs => :to) AS hi
-                  UNION ALL
-                  SELECT CAST(:today AS date) - 1, make_interval(secs => :from + 86400), make_interval(secs => :to + 86400)
+        %s
                 ),
                 active AS (
                   SELECT d.service_date, c.service_id
@@ -455,7 +466,7 @@ public class NetworkRepository {
             .addValue("id", stopAreaId).addValue("today", today)
             .addValue("from", fromSeconds).addValue("to", toSeconds);
 
-        return jdbc.query(SERVICE_DAYS + """
+        return jdbc.query(SERVICE_DAYS.formatted(DAYS_AROUND) + """
                 quays AS MATERIALIZED (
                   SELECT stop_id FROM gtfs.stops WHERE parent_station = :id
                 ),
@@ -479,14 +490,23 @@ public class NetworkRepository {
     /**
      * Scheduled trips of the route leaving a quay of {@code fromId} between {@code fromSeconds} and {@code toSeconds}
      * after midnight of {@code today} (Europe/Paris, trips of the previous service day included) and stopping
-     * further at a quay of {@code toId}, with the times at both and the name of the trip's last stop; with
-     * {@code withStops}, the stops in between too (a direct train skips some). One ride per arrival: a route serving two
+     * further at a quay of {@code toId}, with the times at both, the name of the trip's last stop and the stops in
+     * between (a direct train skips some). One ride per arrival: a route serving two
      * quays of a stop area in a row (a bus around a square) leaves from the first one of {@code fromId} and arrives at
      * the first one of {@code toId}; a trip passing [fromId] twice before [toId] (a loop, like the bus 412 at Marcel
      * Maillard) leaves from its last pass, its earlier passes given as {@code detour} rows.
      */
-    public List<ScheduledRideRow> findScheduledRides(String routeId, String fromId, String toId, LocalDate today, int fromSeconds, int toSeconds,
-                                                     boolean withStops) {
+    public List<ScheduledRideRow> findScheduledRides(String routeId, String fromId, String toId, LocalDate today, int fromSeconds, int toSeconds) {
+        return findRides(DAYS_AROUND, routeId, fromId, toId, today, fromSeconds, toSeconds, true);
+    }
+
+    /** {@link #findScheduledRides} of the whole GTFS day {@code date} (times may go past 24:00), without the stops in between */
+    public List<ScheduledRideRow> findRidesOfDay(String routeId, String fromId, String toId, LocalDate date) {
+        return findRides(ONE_DAY, routeId, fromId, toId, date, 0, 48 * 3600, false);
+    }
+
+    private List<ScheduledRideRow> findRides(String days, String routeId, String fromId, String toId, LocalDate today, int fromSeconds,
+                                             int toSeconds, boolean withStops) {
         MapSqlParameterSource params = new MapSqlParameterSource()
             .addValue("routeId", routeId).addValue("fromId", fromId).addValue("toId", toId).addValue("today", today)
             .addValue("from", fromSeconds).addValue("to", toSeconds);
@@ -504,7 +524,7 @@ public class NetworkRepository {
                     AND (coalesce(s.pickup_type, 0) <> 1 OR coalesce(s.drop_off_type, 0) <> 1)
                 ) stops""";
 
-        return jdbc.query(SERVICE_DAYS + """
+        return jdbc.query(SERVICE_DAYS.formatted(days) + """
                 from_quays AS MATERIALIZED (
                   SELECT stop_id FROM gtfs.stops WHERE parent_station = :fromId
                 ),
