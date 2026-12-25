@@ -27,6 +27,7 @@ import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -137,8 +138,9 @@ public class RideService {
         Instant now = Instant.now();
         ZonedDateTime base = Optional.ofNullable(key.after()).orElse(now).atZone(ParisTime.ZONE);
         int baseSeconds = base.toLocalTime().toSecondOfDay();
-        List<ScheduledRideRow> rows = networkRepository.findScheduledRides(IDFMRoute.toRouteId(key.lineId()), key.fromId(), key.toId(),
-            base.toLocalDate(), baseSeconds - 3600, baseSeconds + 3 * 3600);
+        List<ScheduledRideRow> rows = ServiceDay.onceAcrossDays(networkRepository.findScheduledRides(IDFMRoute.toRouteId(key.lineId()),
+            key.fromId(), key.toId(), base.toLocalDate(), baseSeconds - 3600, baseSeconds + 3 * 3600), ScheduledRideRow::serviceDate,
+            row -> Arrays.asList(row.tripShortName(), row.terminus(), ParisTime.ofServiceDay(row.serviceDate(), row.departureSeconds())));
         List<Scheduled> scheduled = rows.stream()
             .filter(row -> !row.detour())
             .map(row -> new Scheduled(row.headsign(), DepartureService.isTrainNumber(row.tripShortName()) ? row.tripShortName() : null, row.terminus(), ParisTime.ofServiceDay(row.serviceDate(), row.departureSeconds()),

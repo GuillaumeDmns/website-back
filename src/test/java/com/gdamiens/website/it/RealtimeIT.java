@@ -4,6 +4,8 @@ import com.gdamiens.website.client.PrimRealtimeClient;
 import com.gdamiens.website.client.StopCall;
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
 import com.gdamiens.website.controller.object.v2.RideSpan;
+import com.gdamiens.website.repository.NetworkRepository;
+import com.gdamiens.website.repository.NetworkRepository.ScheduledDepartureRow;
 import com.gdamiens.website.service.NetworkVehicleFeed;
 import com.gdamiens.website.service.RideService;
 import com.gdamiens.website.support.Api;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.assertj.core.api.Assertions.within;
 
 /** Departures, vehicles and rides from PRIM real time merged with the GTFS */
@@ -43,6 +46,9 @@ class RealtimeIT extends IntegrationTest {
 
     @Autowired
     private RideService rideService;
+
+    @Autowired
+    private NetworkRepository networkRepository;
 
     private Api user;
 
@@ -567,5 +573,34 @@ class RealtimeIT extends IntegrationTest {
         assertThat(night.first().departure()).isEqualTo(ParisTime.ofServiceDay(day, 24 * 3600 + 1800));
         assertThat(night.last().departure()).isEqualTo(ParisTime.ofServiceDay(day, 29 * 3600 + 1800));
         assertThat(night.next().departure()).isEqualTo(ParisTime.ofServiceDay(day.plusDays(1), 24 * 3600 + 1800));
+    }
+
+    @Test
+    void listsInTheEveningTheRidesOfTheNextDaysCalendar() {
+        // Tomorrow from 23:00 on: the 0:20 once, though it is on both days' calendars (24:20 and 0:20)
+        LocalDate day = LocalDate.now(ParisTime.ZONE).plusDays(1);
+
+        List<Instant> departures = rideService.getRides(MiniGtfs.BUS_178, MiniGtfs.FAUBOURG_DE_L_ARCHE, MiniGtfs.GABRIEL_PERI,
+            ParisTime.ofServiceDay(day, 23 * 3600), 10).stream().map(ride -> ride.departure().time()).toList();
+
+        assertThat(departures).containsExactly(ParisTime.ofServiceDay(day, 23 * 3600), ParisTime.ofServiceDay(day, 23 * 3600 + 1800),
+            ParisTime.ofServiceDay(day, 24 * 3600 + 20 * 60), ParisTime.ofServiceDay(day, 24 * 3600 + 49 * 60));
+    }
+
+    @Test
+    void readsTheNextDaysCalendarOnlyWhenTheWindowReachesIt() {
+        LocalDate day = LocalDate.of(2026, 12, 4);
+
+        assertThat(networkRepository.findScheduledDepartures(MiniGtfs.FAUBOURG_DE_L_ARCHE, day, 23 * 3600, 25 * 3600))
+            .extracting(ScheduledDepartureRow::serviceDate, ScheduledDepartureRow::departureSeconds)
+            .containsExactlyInAnyOrder(tuple(day, 23 * 3600), tuple(day, 23 * 3600 + 1800), tuple(day, 24 * 3600 + 20 * 60),
+                tuple(day.plusDays(1), 20 * 60), tuple(day.plusDays(1), 49 * 60));
+        // After midnight, the day before's still
+        assertThat(networkRepository.findScheduledDepartures(MiniGtfs.FAUBOURG_DE_L_ARCHE, day, 10 * 60, 2 * 3600))
+            .extracting(ScheduledDepartureRow::serviceDate, ScheduledDepartureRow::departureSeconds)
+            .containsExactlyInAnyOrder(tuple(day.minusDays(1), 24 * 3600 + 20 * 60), tuple(day, 20 * 60), tuple(day, 49 * 60));
+        // At noon, the day's
+        assertThat(networkRepository.findScheduledDepartures(MiniGtfs.FAUBOURG_DE_L_ARCHE, day, 12 * 3600, 14 * 3600))
+            .extracting(ScheduledDepartureRow::serviceDate).containsOnly(day);
     }
 }

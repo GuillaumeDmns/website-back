@@ -27,6 +27,7 @@ import java.time.ZonedDateTime;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -258,7 +259,8 @@ public class DepartureService {
         List<ScheduledDepartureRow> rows = networkRepository.findScheduledDepartures(stop.id(), localNow.toLocalDate(),
             nowSeconds - (int) PAST_MARGIN.toSeconds(), nowSeconds + (int) SCHEDULE_WINDOW.toSeconds());
 
-        for (ScheduledDepartureRow row : rows) {
+        for (ScheduledDepartureRow row : ServiceDay.onceAcrossDays(rows, ScheduledDepartureRow::serviceDate,
+            row -> Arrays.asList(row.routeId(), row.headsign(), ParisTime.ofServiceDay(row.serviceDate(), row.departureSeconds())))) {
             String lineId = IDFMRoute.toLineId(row.routeId());
             LineSummary line = lines.get(lineId);
             if (line == null || row.headsign() == null || !lineIds.contains(lineId) || isTerminating(row.headsign(), stop)) {

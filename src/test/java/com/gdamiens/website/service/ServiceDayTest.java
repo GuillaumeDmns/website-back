@@ -120,4 +120,20 @@ class ServiceDayTest {
     private static void every(List<Instant> departures, LocalDate gtfsDay, int first, int last, int headway) {
         IntStream.iterate(first, s -> s <= last, s -> s + headway).forEach(s -> departures.add(ParisTime.ofServiceDay(gtfsDay, s)));
     }
+
+    @Test
+    void listsOnceAVehicleOfTwoCalendars() {
+        record Row(LocalDate day, int seconds, String to) {
+        }
+        LocalDate day = LocalDate.of(2026, 12, 4);
+        LocalDate next = day.plusDays(1);
+        Row late = new Row(day, 24 * 3600 + 20 * 60, "Gabriel Péri");
+        Row elsewhere = new Row(next, 20 * 60, "Pont de Levallois");
+        Row later = new Row(next, 49 * 60, "Gabriel Péri");
+
+        assertThat(ServiceDay.onceAcrossDays(List.of(new Row(next, 20 * 60, "Gabriel Péri"), late, elsewhere, later, later), Row::day,
+            row -> List.of(row.to(), ParisTime.ofServiceDay(row.day(), row.seconds()))))
+            // Two rows of one day are two vehicles
+            .containsExactly(late, elsewhere, later, later);
+    }
 }

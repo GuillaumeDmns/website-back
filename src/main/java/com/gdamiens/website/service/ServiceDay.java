@@ -6,7 +6,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
  * The departures of a service day (of a direction at a stop, of a line between two stops) among those of the two GTFS
@@ -72,6 +75,18 @@ record ServiceDay(List<Instant> departures, boolean endless) {
     /** [departure], of one of the two GTFS days, is one of the day's */
     boolean holds(Instant departure) {
         return !departures.isEmpty() && !departure.isBefore(departures.getFirst()) && !departure.isAfter(departures.getLast());
+    }
+
+    /**
+     * [rows] of GTFS days next to each other without the vehicles listed on two of them (0:20 is also the day before's
+     * 24:20): the earlier day's is kept. Two rows of one day are never compared.
+     *
+     * @param vehicle what tells a row's vehicle: its time as an instant, where it goes…
+     */
+    static <T> List<T> onceAcrossDays(List<T> rows, Function<T, LocalDate> day, Function<T, ?> vehicle) {
+        Map<Object, LocalDate> firstDays = new HashMap<>();
+        rows.forEach(row -> firstDays.merge(vehicle.apply(row), day.apply(row), (a, b) -> b.isBefore(a) ? b : a));
+        return rows.stream().filter(row -> firstDays.get(vehicle.apply(row)).equals(day.apply(row))).toList();
     }
 
     /**

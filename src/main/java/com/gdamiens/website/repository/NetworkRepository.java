@@ -83,11 +83,15 @@ public class NetworkRepository {
 
     /**
      * Query {@code days} of {@link #SERVICE_DAYS}: {@code :today} and the day before, whose trips may still run after
-     * midnight, with the window {@code :from}..{@code :to} seconds after midnight of today expressed on each
+     * midnight, with the window {@code :from}..{@code :to} seconds after midnight of today expressed on each; the day
+     * after too, whose calendar has most of the trains leaving after midnight, only when the window goes that far
      */
     private static final String DAYS_AROUND = ONE_DAY + """
                   UNION ALL
                   SELECT CAST(:today AS date) - 1, make_interval(secs => :from + 86400), make_interval(secs => :to + 86400)
+                  UNION ALL
+                  SELECT CAST(:today AS date) + 1, make_interval(secs => :from - 86400), make_interval(secs => :to - 86400)
+                  WHERE :to > 86400
         """;
 
     /**
