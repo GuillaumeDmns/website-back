@@ -371,7 +371,8 @@ public class NetworkRepository {
      * @return the paths of every line but the buses (metro, RER, train, tram, cable car), the whole network
      */
     public List<LinePathRow> findGuidedLinePaths() {
-        return jdbc.query("SELECT route_id, ST_AsGeoJSON(geom, 5), line_offset FROM gtfs.line_paths WHERE route_type <> 3 ORDER BY route_id",
+        // Always in the same order: their ETag changes with them only
+        return jdbc.query("SELECT route_id, ST_AsGeoJSON(geom, 5), line_offset FROM gtfs.line_paths WHERE route_type <> 3 ORDER BY route_id, line_offset, 2",
             Map.of(),
             (rs, i) -> new LinePathRow(rs.getString(1), rs.getString(2), rs.getDouble(3)));
     }

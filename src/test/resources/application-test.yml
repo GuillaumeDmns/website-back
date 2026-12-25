@@ -4,6 +4,11 @@ security:
     token:
       secret-key: integration-tests-only-0123456789abcdef0123456789abcdef
 
+# The tests' network is small: its answers compressed like the real ones
+server:
+  compression:
+    min-response-size: 1KB
+
 application:
   idfm-key: test-prim-key
   idfm-static-key: test-opendatasoft-key
