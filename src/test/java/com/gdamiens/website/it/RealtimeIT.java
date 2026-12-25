@@ -341,6 +341,17 @@ class RealtimeIT extends IntegrationTest {
     }
 
     @Test
+    void aLineWhoseVehiclesPrimRefusesHasNone() {
+        EXTERNAL.on("/prim/estimated-timetable", Response.json(400, "{\"message\":\"unknown LineRef\"}"));
+
+        Api.Response vehicles = user.get("/api/v2/lines/" + MiniGtfs.RER_A_REPLACEMENT + "/vehicles");
+
+        assertThat(EXTERNAL.requests("/prim/estimated-timetable")).isNotEmpty();
+        assertThat(vehicles.status()).isEqualTo(200);
+        assertThat(vehicles.json()).isEmpty();
+    }
+
+    @Test
     void followsARideToItsArrival() {
         JsonNode rides = user.get("/api/v2/lines/C01742/rides?from=IDFM:70001&to=IDFM:70002").json();
 

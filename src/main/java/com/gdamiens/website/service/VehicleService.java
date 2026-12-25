@@ -738,6 +738,10 @@ public class VehicleService {
             // No real time for this line
             log.info("No vehicles for line {}: {}", lineId, e.getMessage());
             return List.of();
+        } catch (RuntimeException e) {
+            // Refused (4xx) or unreadable
+            log.warn("No vehicles for line {}: {}", lineId, e.getMessage());
+            return List.of();
         }
 
         Map<String, String> quayStopAreas = stopAreas(journeys);

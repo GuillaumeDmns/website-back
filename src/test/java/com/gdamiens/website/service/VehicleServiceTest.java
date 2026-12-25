@@ -28,6 +28,9 @@ import com.gdamiens.website.support.SiriJson.Journey;
 import com.gdamiens.website.utils.ParisTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -268,6 +271,19 @@ class VehicleServiceTest {
         clock.advance(Duration.ofSeconds(32));
         service.getVehicles(TRAIN_LINE);
         verify(prim, times(3)).getEstimatedVehicleJourneys(TRAIN_LINE);
+    }
+
+    @Test
+    void aLineWhoseAnswerIsRefusedOrUnreadableHasNoVehiclesUntilTheNextOne() {
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE)).thenThrow(new HttpClientErrorException(HttpStatus.BAD_REQUEST),
+            new RestClientException("not the JSON expected"));
+
+        assertThat(service.getVehicles(TRAIN_LINE)).isEmpty();
+        // Not asked again at each request
+        assertThat(service.getVehicles(TRAIN_LINE)).isEmpty();
+        verify(prim).getEstimatedVehicleJourneys(TRAIN_LINE);
+        assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LINE_SHORTEST);
+        assertThat(reload(TRAIN_LINE)).isEmpty();
     }
 
     @Test
