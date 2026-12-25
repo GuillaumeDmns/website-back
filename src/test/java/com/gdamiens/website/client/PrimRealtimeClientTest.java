@@ -2,6 +2,12 @@ package com.gdamiens.website.client;
 
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
 import com.gdamiens.website.client.siri.IDFMResponse;
+import com.gdamiens.website.configuration.ApplicationProperties;
+import com.gdamiens.website.configuration.HttpClientConfig;
+import com.gdamiens.website.exceptions.PrimUnavailableException;
+import com.gdamiens.website.supervision.Availability;
+import com.gdamiens.website.support.FakeServer;
+import com.gdamiens.website.support.FakeServer.Response;
 import com.gdamiens.website.support.SiriJson;
 import com.gdamiens.website.support.SiriJson.Call;
 import com.gdamiens.website.support.SiriJson.Journey;
@@ -9,12 +15,19 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /** The whole network's estimated-timetable, split by line as it is read */
 class PrimRealtimeClientTest {
@@ -126,5 +139,57 @@ class PrimRealtimeClientTest {
     @Test
     void anAnswerWithoutJourneysHasNoLine() {
         assertThat(split(SiriJson.estimatedTimetable(List.of()))).isEmpty();
+    }
+
+    @Test
+    void anAnswerCutOnItsWayIsAnOutage() {
+        try (FakeServer prim = FakeServer.start()) {
+            Response whole = Response.json(SiriJson.estimatedTimetable(List.of(journey("M1-1", "C01371"), journey("M1-2", "C01371"))));
+            PrimCircuitBreaker breaker = new PrimCircuitBreaker(Clock.systemUTC());
+            Availability availability = mock(Availability.class);
+            PrimRealtimeClient client = client(prim, breaker, availability);
+            prim.on("/estimated-timetable", whole);
+            assertThat(client.getNetworkVehicleJourneys().lines()).containsOnlyKeys("C01371");
+            verify(availability).record(eq("prim:ESTIMATED_TIMETABLE"), eq(true), anyLong());
+
+            // The whole network's, read as it comes, or a line's, by RestTemplate; or its end lost without a word
+            prim.on("/estimated-timetable", whole.cutHalfway());
+            assertThatThrownBy(client::getNetworkVehicleJourneys).isInstanceOf(PrimUnavailableException.class);
+            assertThatThrownBy(() -> client.getEstimatedVehicleJourneys("C01371")).isInstanceOf(PrimUnavailableException.class);
+            prim.on("/estimated-timetable", Response.json(new String(whole.body(), StandardCharsets.UTF_8).substring(0, 200)));
+            assertThatThrownBy(client::getNetworkVehicleJourneys).isInstanceOf(PrimUnavailableException.class);
+            assertThatThrownBy(() -> client.getEstimatedVehicleJourneys("C01371")).isInstanceOf(PrimUnavailableException.class);
+            verify(availability, times(4)).record(eq("prim:ESTIMATED_TIMETABLE"), eq(false), anyLong());
+
+            // The fifth one in a row opens the circuit: PRIM isn't called anymore
+            assertThatThrownBy(client::getNetworkVehicleJourneys).isInstanceOf(PrimUnavailableException.class);
+            int calls = prim.requests("/estimated-timetable").size();
+            assertThatThrownBy(client::getNetworkVehicleJourneys).isInstanceOf(PrimUnavailableException.class);
+            assertThat(prim.requests("/estimated-timetable")).hasSize(calls);
+        }
+    }
+
+    @Test
+    void aWholeAnswerThatCannotBeReadIsAnAnswer() {
+        try (FakeServer prim = FakeServer.start()) {
+            Availability availability = mock(Availability.class);
+            PrimRealtimeClient client = client(prim, new PrimCircuitBreaker(Clock.systemUTC()), availability);
+
+            prim.on("/estimated-timetable", Response.json("{\"Siri\":{\"ServiceDelivery\":{\"EstimatedTimetableDelivery\":12}}}"));
+            assertThatThrownBy(() -> client.getEstimatedVehicleJourneys("C01371")).isNotInstanceOf(PrimUnavailableException.class);
+            prim.on("/estimated-timetable", Response.json("{\"Siri\": nonsense}"));
+            assertThatThrownBy(client::getNetworkVehicleJourneys).isNotInstanceOf(PrimUnavailableException.class);
+
+            verify(availability, times(2)).record(eq("prim:ESTIMATED_TIMETABLE"), eq(true), anyLong());
+        }
+    }
+
+    private static PrimRealtimeClient client(FakeServer prim, PrimCircuitBreaker breaker, Availability availability) {
+        ApplicationProperties properties = new ApplicationProperties();
+        properties.getUrls().setPrim(prim.url());
+        PrimRealtimeClient client = new PrimRealtimeClient(properties, new ApiQuota(properties, Clock.systemUTC()), breaker,
+            new HttpClientConfig().httpClient());
+        client.setAvailability(availability);
+        return client;
     }
 }

@@ -13,6 +13,8 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.function.Supplier;
@@ -77,6 +79,29 @@ class PrimClientTest {
     void noAnswerIsAnOutage() {
         assertThatThrownBy(() -> client.get(() -> {
             throw new ResourceAccessException("Read timed out");
+        })).isInstanceOf(PrimUnavailableException.class);
+
+        verify(breaker).failure(eq(API), anyString(), eq(false));
+    }
+
+    @Test
+    void anAnswerThatCannotBeReadIsAnAnswer() {
+        // Causes that loop are gone through once
+        IllegalStateException cause = new IllegalStateException("not the JSON expected");
+        IllegalArgumentException error = new IllegalArgumentException(cause);
+        cause.initCause(error);
+
+        assertThatThrownBy(() -> client.get(() -> {
+            throw error;
+        })).isSameAs(error);
+
+        verify(breaker).success(API);
+    }
+
+    @Test
+    void anAnswerCutOnItsWayIsAnOutage() {
+        assertThatThrownBy(() -> client.get(() -> {
+            throw new IllegalStateException(new UncheckedIOException(new IOException("Connection reset")));
         })).isInstanceOf(PrimUnavailableException.class);
 
         verify(breaker).failure(eq(API), anyString(), eq(false));
