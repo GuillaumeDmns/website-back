@@ -140,6 +140,31 @@ class JourneysIT extends IntegrationTest {
         assertThat(user.get("/api/v2/journeys?from=Chatelet&to=IDFM:70002").status()).isEqualTo(400);
         EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(400, "{\"error\":{\"id\":\"unknown_object\"}}"));
         assertThat(user.get(journey()).status()).isEqualTo(400);
+        assertThat(user.get(walk()).status()).isEqualTo(400);
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"unknown_object\"}}"));
+        assertThat(user.get(journey()).status()).isEqualTo(400);
+    }
+
+    /** Our key or its quota refused by PRIM: the place asked for has nothing wrong, and the search isn't counted */
+    @Test
+    void primRefusingUsIsNoUnknownPlace() {
+        Api guest = guest();
+        for (int status : new int[]{401, 403, 429}) {
+            EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(status, "{\"message\":\"Refused\"}"));
+            for (int i = 0; i < 2; i++) {
+                for (String search : List.of(journey(), walk())) {
+                    circuitBreaker.success(ApiQuota.Api.NAVITIA);
+                    Api.Response refused = guest.get(search);
+                    assertThat(refused.status()).as("%s after %d", search, status).isEqualTo(503);
+                    assertThat(refused.json().path("code").asString()).isEqualTo("prim_unavailable");
+                }
+            }
+        }
+        circuitBreaker.success(ApiQuota.Api.NAVITIA);
+
+        // More searches than a guest has a day: the next one still goes through
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"no_solution\"}}"));
+        assertThat(guest.get(journey()).status()).isEqualTo(200);
     }
 
     @Test
@@ -161,7 +186,7 @@ class JourneysIT extends IntegrationTest {
     void aSearchThatFailsIsNotCounted() {
         Api guest = guest();
         EXTERNAL.on("/prim/v2/navitia/journeys", Response.status(503));
-        String walk = journey().replace("/journeys?", "/journeys/walk?");
+        String walk = walk();
         // Navitia down, then no longer called
         for (int i = 0; i < 6; i++) {
             assertThat(guest.get(journey()).status()).isIn(502, 503);
@@ -230,6 +255,11 @@ class JourneysIT extends IntegrationTest {
     /** A search no other test made */
     private static String journey() {
         return String.format(Locale.ROOT, "/api/v2/journeys?from=%.4f,2.3200&to=IDFM:70002", 48.80 + PLACES.incrementAndGet() * 0.001);
+    }
+
+    /** The walk of a search no other test made */
+    private static String walk() {
+        return journey().replace("/journeys?", "/journeys/walk?");
     }
 
     private static List<Request> navitiaJourneyRequests() {
