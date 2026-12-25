@@ -134,7 +134,8 @@ public final class Refreshed<T> {
             Loaded<T> reloaded = null;
             try {
                 reloaded = load();
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
+                // An Error too: this reload would stay on its way for ever, and no other one be started
                 log.warn("{} refresh failed, keeping the data of {}", name, loaded.at(), e);
             }
             synchronized (this) {

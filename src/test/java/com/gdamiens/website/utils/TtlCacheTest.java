@@ -1,5 +1,6 @@
 package com.gdamiens.website.utils;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -11,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -116,6 +118,40 @@ class TtlCacheTest {
             }
         }
         assertThat(loads).hasValue(1);
+    }
+
+    @Test
+    void anErrorLeavesNobodyWaiting() throws Exception {
+        TtlCache<String, Integer> cache = new TtlCache<>(Duration.ofMinutes(1), 10);
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AssertionError error = new AssertionError("a class missing from a jar");
+
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            Future<Integer> first = executor.submit(() -> cache.get("a", key -> {
+                loading.countDown();
+                await(release);
+                throw error;
+            }));
+            assertThat(loading.await(5, TimeUnit.SECONDS)).isTrue();
+            AtomicReference<Thread> waiting = new AtomicReference<>();
+            Future<Integer> second = executor.submit(() -> {
+                waiting.set(Thread.currentThread());
+                return cache.get("a", key -> 1);
+            });
+            Awaitility.await().until(() -> waiting.get() != null && waiting.get().getState() == Thread.State.WAITING);
+            release.countDown();
+
+            // The error as it is, for the one loading and the one waiting
+            assertThatThrownBy(() -> first.get(5, TimeUnit.SECONDS)).cause().isSameAs(error);
+            assertThatThrownBy(() -> second.get(5, TimeUnit.SECONDS)).cause().isSameAs(error);
+            // Loaded again
+            assertThat(executor.submit(() -> cache.get("a", key -> 2)).get(5, TimeUnit.SECONDS)).isEqualTo(2);
+        } finally {
+            // Not close(): it would wait for a caller left waiting for ever
+            executor.shutdownNow();
+        }
     }
 
     @Test
