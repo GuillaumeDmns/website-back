@@ -110,8 +110,11 @@ public class NetworkVehicleFeed {
         return enabled;
     }
 
-    /** Reads the network when enough lines are watched and the snapshot is due */
-    @Scheduled(initialDelay = 5, fixedDelay = 2, timeUnit = TimeUnit.SECONDS)
+    /**
+     * Reads the network when enough lines are watched and the snapshot is due. At a fixed rate, each run on a thread of its
+     * own: the {@code fixedDelay} tasks share a single one, which neither a slow answer may hold nor another task delay
+     */
+    @Scheduled(initialDelay = 5, fixedRate = 2, timeUnit = TimeUnit.SECONDS)
     public void tick() {
         if (!enabled || !pacing.networkAsked() || clock.instant().isBefore(nextRead())) {
             return;
