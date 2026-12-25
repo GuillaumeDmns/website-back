@@ -4,6 +4,8 @@ import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Health, CORS, rate limits and error format, common to every endpoint */
@@ -31,12 +33,17 @@ class ApiBasicsIT extends IntegrationTest {
     @Test
     void limitsAnonymousRequestsPerAddress() {
         Api client = api.from("198.19.1.1");
-        for (int i = 0; i < 60; i++) {
-            assertThat(client.get("/api/health").status()).isEqualTo(200);
+        long start = System.nanoTime();
+        int accepted = 0;
+        Api.Response limited = client.get("/api/health");
+        while (limited.status() == 200) {
+            accepted++;
+            limited = client.get("/api/health");
+            // Sixty at once, then one more a second: a slow machine has the time to get a few of them
+            assertThat(accepted).isLessThanOrEqualTo(60 + (int) Duration.ofNanos(System.nanoTime() - start).toSeconds());
         }
 
-        Api.Response limited = client.get("/api/health");
-
+        assertThat(accepted).isGreaterThanOrEqualTo(60);
         assertThat(limited.status()).isEqualTo(429);
         assertThat(limited.header("Retry-After")).isNotNull();
         assertThat(limited.header("Content-Type")).startsWith("application/problem+json");
