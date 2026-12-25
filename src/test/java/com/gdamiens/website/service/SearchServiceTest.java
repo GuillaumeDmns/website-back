@@ -12,12 +12,15 @@ import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -30,7 +33,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SearchServiceTest {
@@ -136,6 +141,71 @@ class SearchServiceTest {
         // Its stop areas are not needed: the GTFS found some
         verify(navitiaClient).getPlaces("rivoli", List.of("address", "poi"), 10);
         assertThat(result.places()).extracting(PlaceResult::name).contains("Châtelet (Paris 1er)", "10 Rue de Rivoli (Paris)");
+    }
+
+    /** Neither a refusal nor an answer: the search waits 1.5 s, not for the two in turn, and uses the late answer next */
+    @Test
+    @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aSilentGeoplateformeHoldsUpNothing() {
+        CountDownLatch answers = new CountDownLatch(1);
+        when(stopSearch.search(anyString(), any(), any(), anyInt())).thenReturn(List.of(CHATELET));
+        when(geoplateformeClient.search(anyString(), any(), any(), anyInt())).thenAnswer(call -> {
+            answers.await();
+            return Fixtures.json("geoplateforme/search.json");
+        });
+        when(photonClient.search(anyString(), any(), any(), anyInt())).thenAnswer(call -> {
+            answers.await();
+            return Fixtures.json("photon/search.json");
+        });
+
+        long start = System.nanoTime();
+        SearchResult result = searchService.search("m13", 10, null, null);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(2500));
+        assertThat(result.lines()).extracting(LineSummary::id).containsExactly("C01383");
+        assertThat(result.places()).containsExactly(CHATELET);
+
+        answers.countDown();
+        assertThat(searchService.search("m13", 10, null, null).places()).extracting(PlaceResult::type)
+            .contains(PlaceResult.Type.ADDRESS, PlaceResult.Type.POI);
+        verify(geoplateformeClient, times(1)).search(anyString(), any(), any(), anyInt());
+        verify(photonClient, times(1)).search(anyString(), any(), any(), anyInt());
+        verifyNoInteractions(navitiaClient);
+    }
+
+    /** It works: the journeys' quota isn't spent on what it is about to give */
+    @Test
+    void aLateGeoplateformeIsNoReasonToAskNavitia() {
+        when(geoplateformeClient.search(anyString(), any(), any(), anyInt())).thenAnswer(call -> {
+            Thread.sleep(2000);
+            return Fixtures.json("geoplateforme/search.json");
+        });
+        when(photonClient.search(eq("rivoli"), any(), any(), anyInt())).thenReturn(Fixtures.json("photon/search.json"));
+        when(stopSearch.search(eq("chatelet"), any(), any(), anyInt())).thenReturn(List.of(CHATELET));
+
+        // A place of Photon's, then a stop, found meanwhile
+        for (String text : List.of("rivoli", "chatelet")) {
+            assertThat(searchService.search(text, 10, null, null).places()).isNotEmpty().extracting(PlaceResult::type)
+                .doesNotContain(PlaceResult.Type.ADDRESS);
+            assertThat(searchService.search(text, 10, null, null).places()).extracting(PlaceResult::type).contains(PlaceResult.Type.ADDRESS);
+        }
+
+        verify(geoplateformeClient, times(2)).search(anyString(), any(), any(), anyInt());
+        verifyNoInteractions(navitiaClient);
+    }
+
+    @Test
+    void asksNavitiaWhenNothingElseIsFoundBeforeALateGeoplateforme() {
+        when(geoplateformeClient.search(anyString(), any(), any(), anyInt())).thenAnswer(call -> {
+            Thread.sleep(2000);
+            return Fixtures.json("geoplateforme/search.json");
+        });
+        when(navitiaClient.getPlaces(anyString(), any(), any())).thenReturn(Fixtures.json("navitia/places.json"));
+
+        SearchResult result = searchService.search("rivoli", 10, null, null);
+
+        assertThat(result.places()).extracting(PlaceResult::name).contains("10 Rue de Rivoli (Paris)");
+        verify(navitiaClient).getPlaces("rivoli", List.of("stop_area", "address", "poi"), 10);
     }
 
     @Test
