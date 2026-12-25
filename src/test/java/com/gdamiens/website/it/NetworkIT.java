@@ -360,6 +360,15 @@ class NetworkIT extends IntegrationTest {
     }
 
     @Test
+    void neverSendsALongTextToTheSearchServices() {
+        assertThat(user.get("/api/v2/search?q=" + "q".repeat(5000)).status()).isEqualTo(200);
+
+        assertThat(EXTERNAL.requests("/geoplateforme/search")).singleElement().satisfies(request -> assertThat(request.param("q")).hasSize(100));
+        assertThat(EXTERNAL.requests("/photon/api")).singleElement().satisfies(request -> assertThat(request.param("q")).hasSize(100));
+        assertThat(EXTERNAL.requests("/prim/v2/navitia/places")).isEmpty();
+    }
+
+    @Test
     void findsStopsWithTyposAndTowns() {
         assertThat(user.get("/api/v2/search?q=fontenai").json().path("places").path(0).path("name").asString())
             // The town is already in the name
