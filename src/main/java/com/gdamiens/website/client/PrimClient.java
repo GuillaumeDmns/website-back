@@ -14,6 +14,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -59,6 +60,7 @@ public abstract class PrimClient {
     protected <T> T call(ApiQuota.Feature feature, Supplier<ResponseEntity<T>> request) {
         ApiQuota.Api api = feature.api();
         circuitBreaker.beforeCall(api);
+        LocalDate asked = apiQuota.day();
         try {
             apiQuota.consume(feature);
         } catch (RuntimeException e) {
@@ -71,7 +73,7 @@ public abstract class PrimClient {
             ResponseEntity<T> response = request.get();
             answered = true;
             circuitBreaker.success(api);
-            observeQuota(api, response.getHeaders());
+            observeQuota(api, asked, response.getHeaders());
             return response.getBody();
         } catch (ResourceAccessException e) {
             circuitBreaker.failure(api, e.getMessage(), false);
@@ -105,11 +107,11 @@ public abstract class PrimClient {
     }
 
     /** {@code x-ratelimit-limit-day} and {@code x-ratelimit-remaining-day}, when PRIM gives them */
-    private void observeQuota(ApiQuota.Api api, HttpHeaders headers) {
+    private void observeQuota(ApiQuota.Api api, LocalDate asked, HttpHeaders headers) {
         Integer limit = intHeader(headers, "x-ratelimit-limit-day");
         Integer remaining = intHeader(headers, "x-ratelimit-remaining-day");
         if (limit != null && remaining != null) {
-            apiQuota.observe(api, limit, remaining);
+            apiQuota.observe(api, asked, limit, remaining);
         }
     }
 
