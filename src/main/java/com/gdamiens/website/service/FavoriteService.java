@@ -45,7 +45,8 @@ public class FavoriteService {
     }
 
     /**
-     * Saves a favorite: replaces the home / work, returns the existing favorite for a stop area or a line saved twice.
+     * Saves a favorite: replaces the home / work, returns the existing favorite for a stop area or a line saved twice,
+     * even at the same time (two devices, a request sent again).
      */
     @Transactional
     public FavoriteDto add(String login, FavoriteRequest request) {
@@ -53,6 +54,7 @@ public class FavoriteService {
         if (request == null || request.kind() == null) {
             throw new CustomException("Favorite kind is required", HttpStatus.BAD_REQUEST);
         }
+        favoriteRepository.lockFavorites(user.getId());
 
         Favorite favorite = switch (request.kind()) {
             case STOP -> {
