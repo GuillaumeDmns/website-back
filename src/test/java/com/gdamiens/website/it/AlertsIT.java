@@ -15,10 +15,12 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -163,6 +165,47 @@ class AlertsIT extends IntegrationTest {
             assertThat(pushedLogs(down)).isEmpty();
         } finally {
             admin.post("/api/admin/actions/alert-unmute", Map.of("id", "logs"));
+        }
+    }
+
+    @Test
+    void theAlertsAnswerWhileNtfyDoesNot() throws InterruptedException {
+        Api admin = quietLogs();
+        int before = EXTERNAL.requests("/ntfy/admin-topic").size();
+        CountDownLatch answers = new CountDownLatch(1);
+        EXTERNAL.on("/ntfy/admin-topic", request -> {
+            try {
+                answers.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return Response.json("{}");
+        });
+        Thread sending = Thread.ofVirtual().start(this::raiseLogs);
+        try {
+            for (int i = 0; i < 100 && pushedLogs(before).isEmpty(); i++) {
+                Thread.sleep(50);
+            }
+            assertThat(pushedLogs(before)).hasSize(1);
+
+            // ntfy is given up after 10 s
+            long start = System.nanoTime();
+            JsonNode state = admin.get("/api/admin/alerts").json();
+            JsonNode muted = admin.post("/api/admin/actions/alert-mute", Map.of("id", "logs", "hours", 1)).json();
+            admin.post("/api/admin/actions/alert-unmute", Map.of("id", "logs"));
+
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+            assertThat(state.path("raised").values().stream().map(JsonNode::asString)).contains("logs");
+            assertThat(muted.path("mutes").values().stream().map(mute -> mute.path("id").asString())).contains("logs");
+
+            answers.countDown();
+            sending.join();
+            alerts.check();
+            assertThat(pushedLogs(before)).as("sent once").hasSize(1);
+        } finally {
+            answers.countDown();
+            sending.join();
+            admin.post("/api/admin/actions/logs-clear");
         }
     }
 
