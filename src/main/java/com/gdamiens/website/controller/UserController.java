@@ -8,6 +8,7 @@ import com.gdamiens.website.controller.object.GoogleSignInRequest;
 import com.gdamiens.website.controller.object.JwtDTO;
 import com.gdamiens.website.controller.object.RefreshTokenRequest;
 import com.gdamiens.website.exceptions.CustomException;
+import com.gdamiens.website.security.ClientAddress;
 import com.gdamiens.website.security.SecurityEvents;
 import com.gdamiens.website.security.UsageBudgets;
 import com.gdamiens.website.service.GoogleDesktopSignIn;
@@ -108,7 +109,7 @@ public class UserController {
         @ApiResponse(responseCode = "200", description = "Guest token returned"),
         @ApiResponse(responseCode = "429", description = "Too many guest tokens from this address")})
     public ResponseEntity<JwtDTO> guest(HttpServletRequest request) {
-        usageBudgets.consumeGuestToken(request.getRemoteAddr());
+        usageBudgets.consumeGuestToken(ClientAddress.of(request));
         return ResponseEntity.ok(userService.createGuestToken());
     }
 

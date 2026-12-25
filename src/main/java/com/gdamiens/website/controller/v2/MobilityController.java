@@ -23,6 +23,7 @@ import com.gdamiens.website.controller.object.v2.Vehicle;
 import com.gdamiens.website.controller.object.v2.VehicleRun;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.model.TransportMode;
+import com.gdamiens.website.security.ClientAddress;
 import com.gdamiens.website.security.UsageBudgets;
 import com.gdamiens.website.service.BikeService;
 import com.gdamiens.website.service.DepartureService;
@@ -130,7 +131,7 @@ public class MobilityController {
         @RequestParam(defaultValue = "NORMAL") WalkingSpeed walkingSpeed,
         @Parameter(description = "At most this many transfers") @RequestParam(required = false) Integer maxTransfers,
         @Parameter(description = "Vélib allowed before and after public transport") @RequestParam(defaultValue = "false") boolean bikeShare) {
-        usageBudgets.consumeJourney(authentication, request.getRemoteAddr());
+        usageBudgets.consumeJourney(authentication, ClientAddress.of(request));
         return journeyService.plan(new JourneyQuery(from, to, datetime, arriveBy, modes, wheelchair, walkingSpeed, maxTransfers, bikeShare));
     }
 
@@ -144,7 +145,7 @@ public class MobilityController {
         @Parameter(description = "lat,lon or stop area id", example = "48.8443,2.3730") @RequestParam String from,
         @Parameter(description = "lat,lon or stop area id", example = "IDFM:71264") @RequestParam String to,
         @RequestParam(defaultValue = "NORMAL") WalkingSpeed walkingSpeed) {
-        usageBudgets.consumeJourney(authentication, request.getRemoteAddr());
+        usageBudgets.consumeJourney(authentication, ClientAddress.of(request));
         return journeyService.walk(from, to, walkingSpeed)
             .orElseThrow(() -> new CustomException("No walking path between these places", HttpStatus.NOT_FOUND));
     }
