@@ -73,13 +73,22 @@ public class ApiQuota {
         JOURNEYS(Api.NAVITIA),
         /** Walking paths of the Vélib rides */
         WALKING_PATHS(Api.NAVITIA),
-        PLACES(Api.NAVITIA),
+        /** Every text typed asks its own while the Géoplateforme is down: the journeys keep the rest of the quota */
+        PLACES(Api.NAVITIA, 0.2),
         TRAFFIC(Api.DISRUPTIONS_BULK);
 
         private final Api api;
 
+        /** Part of the API's quota it may use, and of the guests' share of it */
+        private final double share;
+
         Feature(Api api) {
+            this(api, 1);
+        }
+
+        Feature(Api api, double share) {
             this.api = api;
+            this.share = share;
         }
 
         public Api api() {
@@ -125,7 +134,8 @@ public class ApiQuota {
     /**
      * Counts a request for [feature] by the current caller
      *
-     * @throws QuotaExceededException 503 when the day's quota, or the guests' share for a guest, is used up
+     * @throws QuotaExceededException 503 when the day's quota, or the guests' share for a guest, is used up, or the part
+     *                                of it the feature may use
      */
     public void consume(Feature feature) {
         resetOnNewPeriod();
@@ -133,6 +143,9 @@ public class ApiQuota {
         Counters counter = counters.get(api);
 
         boolean guest = Role.isGuest(SecurityContextHolder.getContext().getAuthentication());
+        if (feature.share < 1) {
+            requireShare(feature, guest);
+        }
         if (guest) {
             int guestLimit = (int) (api.perDay * quota.getGuestShare());
             int guestHourLimit = Math.max(1, guestLimit / GUEST_HOURS);
@@ -156,9 +169,22 @@ public class ApiQuota {
         features.get(feature).day().incrementAndGet();
         if (guest) {
             features.get(feature).guestDay().incrementAndGet();
+            features.get(feature).guestHour().incrementAndGet();
         }
         if (count == limit / 2 || count == limit * 8 / 10) {
             log.warn("{} requests to {} today ({} allowed, {} by guests)", count, api, limit, counter.guestDay().get());
+        }
+    }
+
+    /** Read before the request is counted: simultaneous ones may go over the share by a few, never over the quota */
+    private void requireShare(Feature feature, boolean guest) {
+        Counters used = features.get(feature);
+        double guestLimit = feature.api.perDay * quota.getGuestShare() * feature.share;
+        if (guest && (used.guestDay().get() >= guestLimit || used.guestHour().get() >= guestLimit / GUEST_HOURS)) {
+            throw new QuotaExceededException("Guest share of " + feature.api + " for " + feature + " used up", QuotaExceededException.GUEST_QUOTA_EXHAUSTED);
+        }
+        if (used.day().get() >= feature.api.perDay * SAFETY * feature.share) {
+            throw new QuotaExceededException("Share of " + feature.api + " for " + feature + " used up", QuotaExceededException.QUOTA_EXHAUSTED);
         }
     }
 
@@ -274,6 +300,7 @@ public class ApiQuota {
                 counter.guestDay().set(0);
             }
         });
+        features.values().forEach(counter -> counter.guestHour().set(0));
         if (newDay) {
             features.values().forEach(counter -> {
                 counter.day().set(0);

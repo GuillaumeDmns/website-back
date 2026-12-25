@@ -93,6 +93,34 @@ class ApiQuotaTest {
         assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).used()).isEqualTo(15);
     }
 
+    /** The searches of a day the Géoplateforme is down, a text typed further each time */
+    @Test
+    void thePlacesLeaveTheJourneysTheirQuota() {
+        signInAsGuest();
+        // A fifth of the guests' 3 000 a day, over 16 hours
+        for (int i = 0; i < 38; i++) {
+            quota.consume(ApiQuota.Feature.PLACES);
+        }
+        assertThatThrownBy(() -> quota.consume(ApiQuota.Feature.PLACES))
+            .isInstanceOfSatisfying(QuotaExceededException.class, e -> assertThat(e.isGuestShare()).isTrue());
+        quota.consume(ApiQuota.Feature.JOURNEYS);
+
+        clock.advance(Duration.ofHours(1));
+        quota.consume(ApiQuota.Feature.PLACES);
+
+        // A fifth of the 18 000 allowed a day, the guests' included
+        SecurityContextHolder.clearContext();
+        for (int i = 39; i < 3600; i++) {
+            quota.consume(ApiQuota.Feature.PLACES);
+        }
+        assertThatThrownBy(() -> quota.consume(ApiQuota.Feature.PLACES))
+            .isInstanceOfSatisfying(QuotaExceededException.class, e -> assertThat(e.isGuestShare()).isFalse());
+        // A refused call is not counted
+        assertThat(usage(ApiQuota.Api.NAVITIA).used()).isEqualTo(3601);
+        quota.consume(ApiQuota.Feature.JOURNEYS);
+        quota.consume(ApiQuota.Feature.WALKING_PATHS);
+    }
+
     @Test
     void countsStartAgainOnAParisDay() {
         for (int i = 0; i < 1350; i++) {

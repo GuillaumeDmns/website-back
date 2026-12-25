@@ -6,6 +6,7 @@ import com.gdamiens.website.client.PhotonClient;
 import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.PlaceResult;
 import com.gdamiens.website.controller.object.v2.SearchResult;
+import com.gdamiens.website.exceptions.QuotaExceededException;
 import com.gdamiens.website.support.Fixtures;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
@@ -135,6 +136,20 @@ class SearchServiceTest {
         // Its stop areas are not needed: the GTFS found some
         verify(navitiaClient).getPlaces("rivoli", List.of("address", "poi"), 10);
         assertThat(result.places()).extracting(PlaceResult::name).contains("Châtelet (Paris 1er)", "10 Rue de Rivoli (Paris)");
+    }
+
+    @Test
+    void theOthersAnswerOnceNavitiaIsNoLongerAsked() {
+        when(stopSearch.search(anyString(), any(), any(), anyInt())).thenReturn(List.of(CHATELET));
+        when(geoplateformeClient.search(anyString(), any(), any(), anyInt())).thenThrow(new IllegalStateException("503"));
+        when(photonClient.search(anyString(), any(), any(), anyInt())).thenReturn(Fixtures.json("photon/search.json"));
+        when(navitiaClient.getPlaces(anyString(), any(), any()))
+            .thenThrow(new QuotaExceededException("Guest share of NAVITIA for PLACES used up", QuotaExceededException.GUEST_QUOTA_EXHAUSTED));
+
+        SearchResult result = searchService.search("m13", 10, null, null);
+
+        assertThat(result.lines()).extracting(LineSummary::id).containsExactly("C01383");
+        assertThat(result.places()).extracting(PlaceResult::type).contains(PlaceResult.Type.STOP_AREA, PlaceResult.Type.POI);
     }
 
     @Test
