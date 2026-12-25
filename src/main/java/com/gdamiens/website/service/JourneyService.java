@@ -407,7 +407,7 @@ public class JourneyService {
                 String key = shapeKey(section);
                 if (key != null && !lookups.containsKey(key)) {
                     lookups.put(key, CompletableFuture
-                        .supplyAsync(() -> shapeCache.get(key, k -> findGtfsShape(section)), shapeExecutor)
+                        .supplyAsync(() -> shapeCache.get(key, k -> JourneyLookups.inTurn(() -> findGtfsShape(section))), shapeExecutor)
                         .whenComplete((shape, error) -> {
                             if (error != null) {
                                 LOGGER.warn("GTFS path lookup failed for {}: {}", key, error.getMessage());

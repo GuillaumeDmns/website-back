@@ -21,6 +21,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -109,6 +111,45 @@ class LineAlternativesTest {
     })
     void allowsAFewMinutesOrAThirdMore(long planned, long ride, boolean allowed) {
         assertThat(LineAlternatives.closeEnough(Duration.ofSeconds(planned), Duration.ofSeconds(ride))).isEqualTo(allowed);
+    }
+
+    @Test
+    void leavesDatabaseConnectionsToTheOthersWhenManySearchesComeAtOnce() throws InterruptedException {
+        NetworkService network = mock(NetworkService.class);
+        RideService rides = mock(RideService.class);
+        when(network.getStopAreaSummary(anyString())).thenAnswer(call -> Optional.of(stopArea(call.getArgument(0), List.of(RER_A, J))));
+        AtomicInteger reading = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        AtomicInteger read = new AtomicInteger();
+        // Nothing cached, as after a GTFS import: each read of the database takes its time
+        when(network.getLineDetail(anyString())).thenAnswer(call -> read(reading, most, read,
+            Optional.of(detail(J, IntStream.range(0, 20).mapToObj(i -> branch(SARTROUVILLE, "IDFM:9" + i)).toArray(LineBranch[]::new)))));
+        when(rides.scheduledDay(anyString(), anyString(), anyString(), any())).thenAnswer(call -> read(reading, most, read, every(15, 13)));
+        LineAlternatives alternatives = new LineAlternatives(network, rides);
+
+        List<List<JourneyOption>> searches = IntStream.range(0, 20)
+            .mapToObj(i -> List.of(journey(transit(RER_A, SARTROUVILLE, "IDFM:9" + i, 780)))).toList();
+        searches.forEach(alternatives::lookUp);
+        // The J's branches, then the RER A's rides and the J's, for each search
+        for (int i = 0; i < 200 && read.get() < 20 * 3; i++) {
+            Thread.sleep(50);
+        }
+
+        assertThat(read).hasValue(20 * 3);
+        assertThat(most.get()).isLessThanOrEqualTo(JourneyLookups.AT_ONCE);
+        // Asked again, each has its other line
+        for (List<JourneyOption> search : searches) {
+            assertThat(alternatives.withAlternatives(search, alternatives.lookUp(search)).getFirst().sections().getFirst().alternatives())
+                .containsExactly(J);
+        }
+    }
+
+    private static <T> T read(AtomicInteger reading, AtomicInteger most, AtomicInteger read, T value) throws InterruptedException {
+        most.accumulateAndGet(reading.incrementAndGet(), Math::max);
+        Thread.sleep(20);
+        reading.decrementAndGet();
+        read.incrementAndGet();
+        return value;
     }
 
     @Test
