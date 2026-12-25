@@ -55,6 +55,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Mobility endpoints for the apps: compact DTOs, stop areas ({@code IDFM:71264}) and IDFM line ids ({@code C01371})
@@ -131,8 +132,8 @@ public class MobilityController {
         @RequestParam(defaultValue = "NORMAL") WalkingSpeed walkingSpeed,
         @Parameter(description = "At most this many transfers") @RequestParam(required = false) Integer maxTransfers,
         @Parameter(description = "Vélib allowed before and after public transport") @RequestParam(defaultValue = "false") boolean bikeShare) {
-        usageBudgets.consumeJourney(authentication, ClientAddress.of(request));
-        return journeyService.plan(new JourneyQuery(from, to, datetime, arriveBy, modes, wheelchair, walkingSpeed, maxTransfers, bikeShare));
+        return counted(authentication, request,
+            () -> journeyService.plan(new JourneyQuery(from, to, datetime, arriveBy, modes, wheelchair, walkingSpeed, maxTransfers, bikeShare)));
     }
 
     @GetMapping("/journeys/walk")
@@ -145,9 +146,21 @@ public class MobilityController {
         @Parameter(description = "lat,lon or stop area id", example = "48.8443,2.3730") @RequestParam String from,
         @Parameter(description = "lat,lon or stop area id", example = "IDFM:71264") @RequestParam String to,
         @RequestParam(defaultValue = "NORMAL") WalkingSpeed walkingSpeed) {
-        usageBudgets.consumeJourney(authentication, ClientAddress.of(request));
-        return journeyService.walk(from, to, walkingSpeed)
-            .orElseThrow(() -> new CustomException("No walking path between these places", HttpStatus.NOT_FOUND));
+        return counted(authentication, request, () -> journeyService.walk(from, to, walkingSpeed)
+            .orElseThrow(() -> new CustomException("No walking path between these places", HttpStatus.NOT_FOUND)));
+    }
+
+    /** A journey search counted in the caller's budgets, unless it fails on our side or PRIM's: not when it is refused or finds nothing */
+    private <T> T counted(Authentication authentication, HttpServletRequest request, Supplier<T> search) {
+        UsageBudgets.CountedJourney journey = usageBudgets.consumeJourney(authentication, ClientAddress.of(request));
+        try {
+            return search.get();
+        } catch (RuntimeException e) {
+            if (!(e instanceof CustomException answer) || answer.getHttpStatus().is5xxServerError()) {
+                journey.giveBack();
+            }
+            throw e;
+        }
     }
 
     @GetMapping("/search")

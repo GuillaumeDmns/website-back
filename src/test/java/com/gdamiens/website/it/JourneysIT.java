@@ -1,5 +1,6 @@
 package com.gdamiens.website.it;
 
+import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.FakeServer.Request;
 import com.gdamiens.website.support.FakeServer.Response;
@@ -154,6 +155,29 @@ class JourneysIT extends IntegrationTest {
 
         assertThat(limited.status()).isEqualTo(429);
         assertThat(limited.json().path("code").asString()).isEqualTo("guest_journey_limit");
+    }
+
+    @Test
+    void aSearchThatFailsIsNotCounted() {
+        Api guest = guest();
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.status(503));
+        String walk = journey().replace("/journeys?", "/journeys/walk?");
+        // Navitia down, then no longer called
+        for (int i = 0; i < 6; i++) {
+            assertThat(guest.get(journey()).status()).isIn(502, 503);
+            assertThat(guest.get(walk).status()).isIn(502, 503);
+        }
+        circuitBreaker.success(ApiQuota.Api.NAVITIA);
+
+        // A search refused or without any journey is one: nine and the tenth
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"no_solution\"}}"));
+        for (int i = 0; i < 4; i++) {
+            assertThat(guest.get(journey()).status()).isEqualTo(200);
+            assertThat(guest.get(walk).status()).isEqualTo(404);
+        }
+        assertThat(guest.get("/api/v2/journeys?from=nowhere&to=IDFM:70002").status()).isEqualTo(400);
+        assertThat(guest.get(journey()).status()).isEqualTo(200);
+        assertThat(guest.get(journey()).status()).isEqualTo(429);
     }
 
     @Test

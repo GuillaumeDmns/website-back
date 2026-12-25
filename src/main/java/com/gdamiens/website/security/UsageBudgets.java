@@ -8,6 +8,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Usage allowed per guest device or account over hours and days (the per-minute limit is {@link RateLimitFilter}'s),
@@ -37,25 +39,43 @@ public class UsageBudgets {
      * Counts a journey search of the caller, at the address [ip]: a guest device has its own budget, and the guest
      * devices of an address share another (a device is only a token, and an address gets many)
      *
+     * @return the search counted, given back if it fails
      * @throws CustomException 429 ({@link #JOURNEY_LIMIT} or {@link #GUEST_JOURNEY_LIMIT}) when its budget is used up
      */
-    public void consumeJourney(Authentication authentication, String ip) {
+    public CountedJourney consumeJourney(Authentication authentication, String ip) {
         boolean guest = Role.isGuest(authentication);
-        boolean consumed = guest
-            ? rateLimiter.tryConsume("journeys:" + authentication.getName(), DAY, () -> Bucket.builder()
-                .addLimit(limit -> limit.capacity(budget.getGuestJourneysPerDay()).refillGreedy(budget.getGuestJourneysPerDay(), DAY))
-                .build()).isConsumed()
-            && rateLimiter.tryConsume("guest-journeys:" + ip, DAY, () -> Bucket.builder()
-                .addLimit(limit -> limit.capacity(budget.getGuestJourneysPerIpPerDay()).refillGreedy(budget.getGuestJourneysPerIpPerDay(), DAY))
-                .build()).isConsumed()
-            : rateLimiter.tryConsume("journeys:" + authentication.getName(), DAY, () -> Bucket.builder()
+        String caller = "journeys:" + authentication.getName();
+        List<Bucket> buckets = guest
+            ? List.of(
+                rateLimiter.bucket(caller, DAY, () -> Bucket.builder()
+                    .addLimit(limit -> limit.capacity(budget.getGuestJourneysPerDay()).refillGreedy(budget.getGuestJourneysPerDay(), DAY))
+                    .build()),
+                rateLimiter.bucket("guest-journeys:" + ip, DAY, () -> Bucket.builder()
+                    .addLimit(limit -> limit.capacity(budget.getGuestJourneysPerIpPerDay()).refillGreedy(budget.getGuestJourneysPerIpPerDay(), DAY))
+                    .build()))
+            : List.of(rateLimiter.bucket(caller, DAY, () -> Bucket.builder()
                 .addLimit(limit -> limit.capacity(budget.getUserJourneysPerDay()).refillGreedy(budget.getUserJourneysPerDay(), DAY))
                 .addLimit(limit -> limit.capacity(budget.getUserJourneysPerHour()).refillGreedy(budget.getUserJourneysPerHour(), Duration.ofHours(1)))
-                .build()).isConsumed();
+                .build()));
 
-        if (!consumed) {
-            throw new CustomException(guest ? "Journey searches of this device used up for today, sign in for more"
-                : "Too many journey searches, retry later", HttpStatus.TOO_MANY_REQUESTS, guest ? GUEST_JOURNEY_LIMIT : JOURNEY_LIMIT);
+        List<Bucket> taken = new ArrayList<>();
+        for (Bucket bucket : buckets) {
+            if (!bucket.tryConsume(1)) {
+                new CountedJourney(taken).giveBack();
+                throw new CustomException(guest ? "Journey searches of this device used up for today, sign in for more"
+                    : "Too many journey searches, retry later", HttpStatus.TOO_MANY_REQUESTS, guest ? GUEST_JOURNEY_LIMIT : JOURNEY_LIMIT);
+            }
+            taken.add(bucket);
+        }
+        return new CountedJourney(taken);
+    }
+
+    /** A journey search counted in every budget of its caller */
+    public record CountedJourney(List<Bucket> buckets) {
+
+        /** The caller got no answer: the search doesn't count */
+        public void giveBack() {
+            buckets.forEach(bucket -> bucket.addTokens(1));
         }
     }
 
