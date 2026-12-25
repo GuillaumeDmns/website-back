@@ -212,7 +212,7 @@ public class Alerts {
 
     private final Map<ApiQuota.Api, Deque<Sample>> samples = new HashMap<>();
 
-    private List<Forecast> forecasts = List.of();
+    private volatile List<Forecast> forecasts = List.of();
 
     /** The app errors seen before {@link #errorsDay} ({@code <type>@<where>}), null without telemetry before it */
     private Set<String> errorsBefore;
@@ -233,6 +233,9 @@ public class Alerts {
 
     /** In the order they happened */
     private final Deque<Unsent> unsent = new ArrayDeque<>();
+
+    /** Held by the check going on, not the lock of what the page reads: a site or the GTFS dataset may not answer for seconds */
+    private final Object finding = new Object();
 
     /** One notification at a time, in order, without the lock: ntfy may not answer for 10 s */
     private final ExecutorService sender = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
@@ -334,14 +337,19 @@ public class Alerts {
         return state;
     }
 
-    private synchronized State workOut() {
+    private State workOut() {
+        synchronized (finding) {
+            return apply(find(clock.instant()));
+        }
+    }
+
+    private synchronized State apply(List<Found> found) {
         Instant now = clock.instant();
         for (Mute mute : List.copyOf(mutes.values())) {
             if (mute.until() != null && !mute.until().isAfter(now)) {
                 removeMute(mute.id());
             }
         }
-        List<Found> found = find(now);
         Map<String, Found> byId = new LinkedHashMap<>();
         found.forEach(alert -> byId.putIfAbsent(alert.id(), alert));
 
@@ -383,16 +391,27 @@ public class Alerts {
     }
 
     /**
-     * The last check, a new one when the last is over a minute old (the tests, without scheduling), its notifications
-     * not waited for
+     * The last check, whether another is going on or not; a new one when the last is over two minutes old (none is
+     * scheduled: the tests), its notifications not waited for
      */
-    public synchronized State state() {
-        if (checkedAt == null || checkedAt.isBefore(clock.instant().minus(Duration.ofMinutes(1)))) {
-            State state = workOut();
-            sender.execute(this::sendUnsent);
+    public State state() {
+        State state = lastCheck();
+        if (state != null) {
             return state;
         }
-        return snapshot();
+        synchronized (finding) {
+            // Made meanwhile?
+            state = lastCheck();
+            if (state == null) {
+                state = workOut();
+                sender.execute(this::sendUnsent);
+            }
+            return state;
+        }
+    }
+
+    private synchronized State lastCheck() {
+        return checkedAt == null || checkedAt.isBefore(clock.instant().minus(Duration.ofMinutes(2))) ? null : snapshot();
     }
 
     private State snapshot() {
