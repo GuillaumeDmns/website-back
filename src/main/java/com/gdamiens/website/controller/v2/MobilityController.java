@@ -268,10 +268,14 @@ public class MobilityController {
     public Timetable getTimetable(@Parameter(hidden = true) HttpServletResponse response,
                                   @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
                                   @Parameter(example = "C01742") @RequestParam String lineId,
-                                  @Parameter(description = "Service day, today by default (departures after midnight belong to the day before)")
-                                  @RequestParam(required = false) LocalDate date) {
-        LocalDate day = date == null ? LocalDate.now(ParisTime.ZONE) : date;
-        Timetable timetable = timetableService.getTimetable(stopAreaId, lineId, day)
+                                  @Parameter(description = "Day, today by default; with serviceDay, the service day running now by default (until 3:00, the day before)")
+                                  @RequestParam(required = false) LocalDate date,
+                                  @Parameter(description = "Whole service day, as the service hours: up to the last departure of the night, whichever calendar it is on, "
+                                      + "and without the night before's. By default the GTFS day alone, from midnight, with its departures after 24:00")
+                                  @RequestParam(defaultValue = "false") boolean serviceDay) {
+        LocalDate day = serviceDay ? serviceDay(date) : date == null ? LocalDate.now(ParisTime.ZONE) : date;
+        Timetable timetable = (serviceDay ? timetableService.getServiceDayTimetable(stopAreaId, lineId, day)
+            : timetableService.getTimetable(stopAreaId, lineId, day))
             .orElseThrow(() -> notFound("Stop area " + stopAreaId + " or line " + lineId));
         Freshness.say(response, Freshness.NETWORK);
         return timetable;

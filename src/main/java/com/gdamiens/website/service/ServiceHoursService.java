@@ -113,17 +113,9 @@ public class ServiceHoursService {
 
     /** Directions of the service day [date] from the timetables of the GTFS days [date] and the day after */
     static List<ServiceDirection> fromTimetables(LocalDate date, Optional<KeyedTimetable> day, Optional<KeyedTimetable> nextDay) {
-        Map<Integer, List<TimetableEntry>> byKey = new TreeMap<>();
-        for (Optional<KeyedTimetable> timetable : List.of(day, nextDay)) {
-            timetable.ifPresent(keyed -> {
-                for (int i = 0; i < keyed.directionKeys().size(); i++) {
-                    byKey.computeIfAbsent(keyed.directionKeys().get(i), k -> new ArrayList<>())
-                        .addAll(keyed.timetable().directions().get(i).departures());
-                }
-            });
-        }
         List<ServiceDirection> directions = new ArrayList<>();
-        byKey.values().forEach(entries -> {
+        TimetableService.byDirection(date, day, nextDay).values().forEach(departures -> {
+            List<TimetableEntry> entries = departures.stream().map(TimetableService.DayEntry::entry).toList();
             ServiceDay service = ServiceDay.of(date, entries.stream().map(TimetableEntry::time).toList());
             List<String> destinations = entries.stream()
                 .filter(entry -> service.holds(entry.time()))
