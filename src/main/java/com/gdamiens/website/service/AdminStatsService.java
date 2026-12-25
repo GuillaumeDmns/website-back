@@ -327,6 +327,11 @@ public class AdminStatsService {
         if (current != null && current.checkedAt().plus(SITES_MAX_AGE).isAfter(clock.instant())) {
             return current;
         }
+        return checkAgain(current);
+    }
+
+    /** The sites checked now, once for those asking together: whoever comes second gets the check that replaced [current] */
+    private Sites checkAgain(Sites current) {
         synchronized (this) {
             if (sites != current) {
                 return sites;
@@ -350,10 +355,14 @@ public class AdminStatsService {
         }
     }
 
-    /** The sites checked every minute, whether an admin looks or not: their availability is kept per hour */
-    @Scheduled(initialDelay = 30, fixedDelay = 60, timeUnit = TimeUnit.SECONDS)
+    /**
+     * The sites checked every minute, whether an admin looks or not: their availability is kept per hour. On a thread of
+     * its own ({@code GtfsUpdateWatcher}): a site that doesn't answer lasts 13 s. The last check, dated of its end, is not
+     * a minute old yet: it is made whatever its age.
+     */
+    @Scheduled(initialDelay = 30, fixedRate = 60, timeUnit = TimeUnit.SECONDS)
     public void checkSites() {
-        tasks.run("sites-check", this::sites);
+        tasks.run("sites-check", () -> checkAgain(sites));
     }
 
     /** A site answered without a server error (a redirect or a 404 is an answer) */

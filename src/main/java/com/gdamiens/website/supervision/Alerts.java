@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * What needs an admin's look, worked out every minute from the state of the service (the thresholds website-admin
@@ -223,6 +224,9 @@ public class Alerts {
 
     private Instant published;
 
+    /** Held by the scheduled check going on: the next one may come before it ends */
+    private final ReentrantLock checking = new ReentrantLock();
+
     public Alerts(GtfsImportRepository gtfsImportRepository, GtfsImportService gtfsImportService, PrimCircuitBreaker circuitBreaker,
                   ApiQuota apiQuota, AdminStatsService adminStatsService, AdminStatsRepository adminStatsRepository, TaskJournal taskJournal,
                   LogJournal logJournal, ApplicationProperties properties, Clock clock, NamedParameterJdbcTemplate jdbc,
@@ -300,9 +304,20 @@ public class Alerts {
         return mutes.containsKey(id);
     }
 
-    @Scheduled(initialDelay = 90, fixedDelay = 60, timeUnit = TimeUnit.SECONDS)
+    /**
+     * On a thread of its own ({@code GtfsUpdateWatcher}): ntfy or the GTFS dataset may not answer for a while. Half a
+     * minute after the sites' check, so that two checks in a row never read the same one.
+     */
+    @Scheduled(initialDelay = 120, fixedRate = 60, timeUnit = TimeUnit.SECONDS)
     public void scheduledCheck() {
-        taskJournal.run("alerts", this::check);
+        if (!checking.tryLock()) {
+            return;
+        }
+        try {
+            taskJournal.run("alerts", this::check);
+        } finally {
+            checking.unlock();
+        }
     }
 
     /** Works out what is wrong now, raises and resolves alerts */
