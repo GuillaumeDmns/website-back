@@ -10,6 +10,11 @@ APP_DIR=/opt/guillaumedamiens
 HEALTH_URL=http://127.0.0.1:8080/api/health
 # Releases kept on disk, the active one included
 KEEP=5
+# Seconds to wait for the answer, a database migration at startup included: cut in its middle, it leaves Liquibase's
+# lock behind and no release starts any more (README, "Le verrou de Liquibase")
+HEALTH_WAIT=${HEALTH_WAIT:-600}
+# Restarts of a service that keeps failing before giving up on it
+MAX_RESTARTS=3
 
 release="$APP_DIR/releases/${1:?usage: activate-release.sh <jar name in $APP_DIR/releases> [<url> <sha256>]}"
 url=${2:-}
@@ -34,10 +39,23 @@ restart() {
     sudo -n /usr/bin/systemctl restart "$SERVICE"
 }
 
+state() { systemctl show -p "$1" --value "$SERVICE" 2>/dev/null || true; }
+
+# Waits while the service is starting; not for one that fails and starts again in a loop
 healthy() {
-    for _ in $(seq 1 60); do
+    local since=$SECONDS told=$SECONDS restarts
+    while ((SECONDS - since < HEALTH_WAIT)); do
         sleep 3
-        [[ $(curl -s -o /dev/null -w '%{http_code}' "$HEALTH_URL") == 200 ]] && return 0
+        [[ $(curl -s -m 10 -o /dev/null -w '%{http_code}' "$HEALTH_URL") == 200 ]] && return 0
+        restarts=$(state NRestarts)
+        if [[ $(state ActiveState) == failed ]] || ((${restarts:-0} >= MAX_RESTARTS)); then
+            echo "The service keeps failing (journalctl -u $SERVICE)" >&2
+            return 1
+        fi
+        if ((SECONDS - told >= 30)); then
+            told=$SECONDS
+            echo "Still starting after $((SECONDS - since)) s"
+        fi
     done
     return 1
 }
@@ -45,7 +63,8 @@ healthy() {
 restart "$release"
 if healthy; then
     echo "$(basename "$release") is live"
-    ls -1t "$APP_DIR"/releases/*.jar | tail -n +$((KEEP + 1)) | xargs -r rm --
+    # The oldest downloaded first, never the one to go back to, however old after a return to an earlier release
+    ls -1t "$APP_DIR"/releases/*.jar | grep -vxF -e "$release" -e "${previous:-$release}" | tail -n +$((KEEP - 1)) | xargs -r rm -- || true
     exit 0
 fi
 

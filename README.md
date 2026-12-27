@@ -15,7 +15,7 @@ Le profil `dev` (par défaut) tape une **base PostgreSQL locale** ; la prod a sa
    CREATE EXTENSION IF NOT EXISTS pg_trgm;
    CREATE EXTENSION IF NOT EXISTS unaccent;
    ```
-2. Configuration : copier `src/main/resources/application-dev-example.yml` en `application-dev.yml` et la remplir. Pour le moment, la dev garde les **mêmes clés PRIM et le même secret JWT que la prod** : les tests locaux consomment les quotas de la prod, et un jeton de dev est valable en prod.
+2. Configuration : copier `src/main/resources/application-dev-example.yml` en `application-dev.yml` et la remplir. Pour le moment, la dev garde les **mêmes clés PRIM que la prod** : les tests locaux consomment les quotas de la prod. Son secret JWT est le sien, jamais celui de la prod (un jeton signé en dev serait valable en prod) : `openssl rand -base64 48`.
 3. Lancer :
    ```bash
    ./mvnw spring-boot:run                 # http://localhost:8080
@@ -83,7 +83,7 @@ Pousser un tag sur un commit de `master` :
 git tag v1.2.3 && git push origin v1.2.3
 ```
 
-Le workflow `Deploy` builde le jar et le publie dans la release GitHub du tag ; le VPS le télécharge (un envoi depuis les machines de GitHub vers le VPS plafonne à environ 20 Ko/s, le téléchargement depuis GitHub est rapide) dans `/opt/guillaumedamiens/releases/` avec l'utilisateur `deploy`, vérifie sa somme SHA-256, puis `deploy/activate-release.sh` fait : bascule de `current.jar`, redémarrage, attente de `/api/health` (3 min au plus), retour automatique à la version précédente sinon. Les 5 dernières versions restent sur le disque.
+Le workflow `Deploy` builde le jar et le publie dans la release GitHub du tag ; le VPS le télécharge (un envoi depuis les machines de GitHub vers le VPS plafonne à environ 20 Ko/s, le téléchargement depuis GitHub est rapide) dans `/opt/guillaumedamiens/releases/` avec l'utilisateur `deploy`, vérifie sa somme SHA-256, puis `deploy/activate-release.sh` fait : bascule de `current.jar`, redémarrage, attente de `/api/health` (10 min au plus, `HEALTH_WAIT` en secondes ; abandon plus tôt si le service redémarre en boucle), retour automatique à la version précédente sinon. Les 5 dernières versions restent sur le disque, dont toujours celle d'avant.
 
 Revenir à une version encore présente dans `releases/`, depuis ton poste :
 
@@ -103,6 +103,23 @@ COMMIT;
 
 Le jar suivant les recrée au démarrage. Avant un déploiement qui migre la base : `pg_dump -n public -Fc guillaumedamiens > avant-vX.Y.Z.dump`.
 
+#### Le verrou de Liquibase
+
+Un démarrage coupé au milieu d'une migration laisse le verrou posé : les démarrages suivants l'attendent 5 min puis échouent (`Could not acquire change log lock`), quelle que soit la version. Pour le lever, sur le VPS :
+
+```bash
+systemctl stop guillaumedamiens                       # d'abord : rien ne doit être en train de migrer
+sudo -u postgres psql guillaumedamiens -c 'SELECT * FROM public.databasechangeloglock'
+sudo -u postgres psql guillaumedamiens -c 'UPDATE public.databasechangeloglock SET locked = false, lockgranted = NULL, lockedby = NULL'
+systemctl start guillaumedamiens
+```
+
+Pour l'éviter : mesurer un changeset sur les grosses tables de `gtfs` (12 millions de lignes pour `stop_times`) sur la base de dev avant de le livrer, et s'il peut dépasser 10 min, activer la version à la main avec plus de temps :
+
+```bash
+ssh -i ~/.ssh/guillaumedamiens_deploy deploy@<vps> HEALTH_WAIT=3600 bash -s -- <jar> < deploy/activate-release.sh
+```
+
 Secrets GitHub du dépôt (ou de l'environnement `production`) :
 
 | Secret | Valeur |
@@ -114,7 +131,7 @@ Secrets GitHub du dépôt (ou de l'environnement `production`) :
 
 ### Migration initiale du serveur (une seule fois)
 
-**Faite le 9 octobre 2026.** Le VPS est un conteneur LXC (ZAP-Hosting) : les directives systemd qui créent des namespaces (`PrivateTmp`, `ProtectSystem`…) y font échouer le service, l'unité ne les a plus. La configuration de prod vient de l'`application-dev.yml` du jar de mars (`/root/target/website-0.0.1-SNAPSHOT.jar.old`), le seul à contenir encore les secrets, plus le client Google.
+**Faite le 9 octobre 2026.** Le VPS est un conteneur LXC (ZAP-Hosting) : les directives systemd qui créent des namespaces (`PrivateTmp`, `ProtectSystem`…) y faisaient échouer le service, l'unité ne les avait plus ; elle les a de nouveau depuis le passage à un VPS KVM (12 novembre 2026). Avec `ProtectSystem=strict`, l'application n'écrit que dans son `/tmp` privé et dans `/var/lib/guillaumedamiens`. La configuration de prod vient de l'`application-dev.yml` du jar de mars (`/root/target/website-0.0.1-SNAPSHOT.jar.old`), le seul à contenir encore les secrets, plus le client Google.
 
 Avant : le service tournait en `root` depuis `/root/target`, sans profil, avec les secrets embarqués dans le jar. Ne plus déployer de jar buildé depuis ce code avant cette migration : il ne contient plus `application-dev.yml`.
 
