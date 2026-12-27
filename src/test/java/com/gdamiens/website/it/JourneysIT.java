@@ -3,12 +3,14 @@ package com.gdamiens.website.it;
 import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.FakeServer.Request;
 import com.gdamiens.website.support.FakeServer.Response;
+import com.gdamiens.website.support.Fixtures;
 import com.gdamiens.website.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -201,6 +203,36 @@ class JourneysIT extends IntegrationTest {
         assertThat(bike.path("sections").path(1).path("to").path("name").asString()).isEqualTo("Station Vélib Gare de Lyon - Diderot");
         // The ride follows Navitia's walking path between the stations
         assertThat(bike.path("sections").path(1).path("length").asInt()).isEqualTo(2600);
+    }
+
+    @Test
+    void asksForAVelibPathAgainAfterAFailureOnly() {
+        // The stations the other way round: a pair no other test rides
+        String search = "/api/v2/journeys?from=48.8443,2.3730&to=48.8584,2.3470&bikeShare=true&datetime=2026-10-10T09:0";
+        Api user = newUser().api();
+        AtomicBoolean down = new AtomicBoolean(true);
+        EXTERNAL.on("/prim/v2/navitia/journeys", request -> request.param("direct_path") == null
+            ? Response.json(Fixtures.read("navitia/journeys.json"))
+            : down.get() ? Response.status(500) : Response.json(Fixtures.read("navitia/walking-path.json")));
+
+        // Navitia down: the straight line between the stations, not kept
+        assertThat(velibRide(user.get(search + "0:00Z").json()).path("shape")).hasSize(2);
+        assertThat(walkingPathRequests()).hasSize(1);
+
+        // Back: its path, asked once for the day
+        down.set(false);
+        assertThat(velibRide(user.get(search + "1:00Z").json()).path("length").asInt()).isEqualTo(2600);
+        assertThat(velibRide(user.get(search + "2:00Z").json()).path("length").asInt()).isEqualTo(2600);
+        assertThat(walkingPathRequests()).hasSize(2);
+    }
+
+    private static JsonNode velibRide(JsonNode plan) {
+        return plan.path("journeys").values().stream().filter(journey -> "bike_share".equals(journey.path("type").asString()))
+            .findFirst().orElseThrow().path("sections").path(1);
+    }
+
+    private static List<Request> walkingPathRequests() {
+        return EXTERNAL.requests("/prim/v2/navitia/journeys").stream().filter(request -> request.param("direct_path") != null).toList();
     }
 
     /** A search no other test made */
