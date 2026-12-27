@@ -48,11 +48,11 @@ class UserServiceTest {
     @Test
     void anAdminTakenOffTheListIsOneNoMoreAtItsNextRefresh() {
         User former = user("former@example.com", Role.ROLE_ADMIN);
-        when(refreshTokenService.consume("refresh")).thenReturn(Optional.of(former));
+        when(refreshTokenService.rotate("refresh")).thenReturn(Optional.of(new RefreshTokenService.Rotated(former, "next")));
 
         Optional<JwtDTO> tokens = userService.refresh("refresh");
 
-        assertThat(tokens).isPresent();
+        assertThat(tokens).get().extracting(JwtDTO::refreshToken).isEqualTo("next");
         assertThat(former.getRole()).isEqualTo(Role.ROLE_USER);
         verify(userRepository).save(former);
         assertThat(roleOfTheTokenGiven()).containsExactly("ROLE_USER");
@@ -61,7 +61,7 @@ class UserServiceTest {
     @Test
     void anAdminStillListedStaysOneWhateverTheCase() {
         User admin = user("admin@example.com", Role.ROLE_ADMIN);
-        when(refreshTokenService.consume("refresh")).thenReturn(Optional.of(admin));
+        when(refreshTokenService.rotate("refresh")).thenReturn(Optional.of(new RefreshTokenService.Rotated(admin, "next")));
 
         userService.refresh("refresh");
 

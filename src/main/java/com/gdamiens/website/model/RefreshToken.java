@@ -38,6 +38,10 @@ public class RefreshToken {
     @Column(name = "revoked_at")
     private OffsetDateTime revokedAt;
 
+    /** Id of the token given for this one when it was used, null while it wasn't or when it was revoked otherwise */
+    @Column(name = "replaced_by")
+    private Long replacedBy;
+
     public RefreshToken() {}
 
     public RefreshToken(User user, String tokenHash, OffsetDateTime expiresAt) {
@@ -70,8 +74,8 @@ public class RefreshToken {
         return revokedAt;
     }
 
-    public void setRevokedAt(OffsetDateTime revokedAt) {
-        this.revokedAt = revokedAt;
+    public Long getReplacedBy() {
+        return replacedBy;
     }
 
     public boolean isRevoked() {
