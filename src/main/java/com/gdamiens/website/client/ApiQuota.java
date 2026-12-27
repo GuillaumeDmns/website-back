@@ -20,6 +20,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -103,6 +104,15 @@ public class ApiQuota {
 
     private final Map<Api, Observed> observed = new EnumMap<>(Api.class);
 
+    /**
+     * What each API had used at the end of the day before (PRIM's count, else ours), until PRIM is seen to have started
+     * again: the time it does isn't written anywhere
+     */
+    private final Map<Api, Integer> dayBefore = new ConcurrentHashMap<>();
+
+    /** From this hour, PRIM has started again whatever it says */
+    private static final int STARTED_AGAIN = 6;
+
     /** Read at each call: an admin may change the guests' share ({@code Settings}) */
     private final ApplicationProperties.Quota quota;
 
@@ -178,19 +188,43 @@ public class ApiQuota {
 
     /**
      * PRIM's count, from the headers of its answer: the local count catches up with it (the key's other users count
-     * too), never goes back
+     * too), never goes back. An answer to a request of the day before is left out, and so is a count that still is the
+     * day before's: poured into the new day, it would slow the vehicles down, or stop them, until the next one.
      *
+     * @param asked     the {@link #day} the request was made: an answer coming after midnight counts the day before
      * @param limit     {@code x-ratelimit-limit-day}
      * @param remaining {@code x-ratelimit-remaining-day}
      */
-    public void observe(Api api, int limit, int remaining) {
+    public void observe(Api api, LocalDate asked, int limit, int remaining) {
         resetOnNewPeriod();
+        if (!asked.equals(day())) {
+            return;
+        }
         int used = Math.max(0, limit - remaining);
+        if (notStartedAgain(api, used)) {
+            return;
+        }
         observed.put(api, new Observed(used, limit, clock.instant()));
         counters.get(api).day().accumulateAndGet(used, Math::max);
         if (limit != api.perDay) {
             log.warn("PRIM's daily quota of {} is {}, not {}", api, limit, api.perDay);
         }
+    }
+
+    /** Whether PRIM's count, [used], still is the day before's: as high as it was then, in the first hours of the day */
+    private boolean notStartedAgain(Api api, int used) {
+        Integer before = dayBefore.get(api);
+        if (before == null) {
+            return false;
+        }
+        if (used >= before && currentHour().getHour() < STARTED_AGAIN) {
+            return true;
+        }
+        // Once a day: its time tells when PRIM starts its days
+        if (dayBefore.remove(api) != null) {
+            log.info("First count of {} by PRIM taken for today: {} used, {} the day before", api, used, before);
+        }
+        return false;
     }
 
     /**
@@ -266,6 +300,19 @@ public class ApiQuota {
             return;
         }
         boolean newDay = !now.toLocalDate().equals(hour.toLocalDate());
+        if (newDay) {
+            dayBefore.clear();
+            // Nothing used tells nothing of PRIM's count, nor does a day further back
+            if (now.toLocalDate().equals(hour.toLocalDate().plusDays(1))) {
+                counters.forEach((api, counter) -> {
+                    Observed prim = observed.get(api);
+                    int used = prim == null ? counter.day().get() : prim.used();
+                    if (used > 0) {
+                        dayBefore.put(api, used);
+                    }
+                });
+            }
+        }
         hour = now;
         counters.values().forEach(counter -> {
             counter.guestHour().set(0);

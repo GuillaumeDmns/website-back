@@ -12,6 +12,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -138,7 +139,7 @@ class ApiQuotaTest {
     void catchesUpWithPrimsOwnCount() {
         // Another user of the key (a development machine) made 1 340 calls today
         quota.consume(ApiQuota.Feature.VEHICLES);
-        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, 1500, 160);
+        observe(1340);
 
         ApiQuota.Usage usage = usage(ApiQuota.Api.ESTIMATED_TIMETABLE);
         assertThat(usage.used()).isEqualTo(1340);
@@ -151,8 +152,53 @@ class ApiQuotaTest {
         assertThatThrownBy(() -> quota.consume(ApiQuota.Feature.VEHICLES)).isInstanceOf(QuotaExceededException.class);
 
         // An older answer never sends the count back
-        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, 1500, 1400);
+        observe(100);
         assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).used()).isEqualTo(1350);
+    }
+
+    @Test
+    void anAnswerToARequestOfTheDayBeforeDoesNotCount() {
+        // Asked at 23:59 in Paris, answered at midnight
+        clock.set(Instant.parse("2026-10-10T21:59:58Z"));
+        LocalDate asked = quota.day();
+        quota.consume(ApiQuota.Feature.VEHICLES);
+        clock.set(Instant.parse("2026-10-10T22:00:03Z"));
+
+        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, asked, 1500, 200);
+
+        assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).used()).isZero();
+        assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).primUsed()).isNull();
+    }
+
+    @Test
+    void primsCountNotStartedAgainYetIsTheDayBefores() {
+        observe(1300);
+
+        // 00:01 in Paris: PRIM still counts the day before, this request too
+        clock.set(Instant.parse("2026-10-10T22:01:00Z"));
+        quota.consume(ApiQuota.Feature.VEHICLES);
+        observe(1301);
+        assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).used()).isEqualTo(1);
+
+        // Started again, the key's other users included
+        clock.set(Instant.parse("2026-10-11T00:05:00Z"));
+        observe(12);
+        assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).used()).isEqualTo(12);
+        assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).primUsed()).isEqualTo(12);
+        // From then on, whatever it says
+        observe(1310);
+        assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).used()).isEqualTo(1310);
+    }
+
+    @Test
+    void primsCountOverTheDayBeforesIsTakenLaterInTheDay() {
+        observe(700);
+
+        // 10:00 in Paris the next day, nothing heard of PRIM meanwhile
+        clock.set(Instant.parse("2026-10-11T08:00:00Z"));
+        observe(900);
+
+        assertThat(usage(ApiQuota.Api.ESTIMATED_TIMETABLE).used()).isEqualTo(900);
     }
 
     @Test
@@ -169,6 +215,11 @@ class ApiQuotaTest {
         assertThat(quota.today()).containsEntry(ApiQuota.Api.NAVITIA, 421).containsEntry(ApiQuota.Api.ESTIMATED_TIMETABLE, 0);
         assertThat(usage(ApiQuota.Api.NAVITIA).guestUsed()).isEqualTo(20);
         assertThat(quota.featureUsage()).contains(new ApiQuota.FeatureUsage(ApiQuota.Feature.JOURNEYS, ApiQuota.Api.NAVITIA, 121, 20));
+    }
+
+    /** PRIM says now that [used] of the vehicles' 1 500 requests are used */
+    private void observe(int used) {
+        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, quota.day(), 1500, 1500 - used);
     }
 
     private ApiQuota.Usage usage(ApiQuota.Api api) {

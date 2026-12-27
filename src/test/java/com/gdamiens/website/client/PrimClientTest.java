@@ -13,7 +13,10 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Clock;
+import java.time.LocalDate;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,12 +27,15 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class PrimClientTest {
 
     private static final ApiQuota.Api API = ApiQuota.Api.NAVITIA;
 
     private static final ApiQuota.Feature FEATURE = ApiQuota.Feature.JOURNEYS;
+
+    private static final LocalDate DAY = LocalDate.of(2026, 10, 10);
 
     private final ApiQuota quota = mock(ApiQuota.class);
 
@@ -57,6 +63,7 @@ class PrimClientTest {
         ApplicationProperties properties = new ApplicationProperties();
         properties.setIdfmKey("secret-key");
         client = new TestClient(properties, quota, breaker);
+        when(quota.day()).thenReturn(DAY, DAY.plusDays(1));
     }
 
     @Test
@@ -72,6 +79,29 @@ class PrimClientTest {
     void noAnswerIsAnOutage() {
         assertThatThrownBy(() -> client.get(() -> {
             throw new ResourceAccessException("Read timed out");
+        })).isInstanceOf(PrimUnavailableException.class);
+
+        verify(breaker).failure(eq(API), anyString(), eq(false));
+    }
+
+    @Test
+    void anAnswerThatCannotBeReadIsAnAnswer() {
+        // Causes that loop are gone through once
+        IllegalStateException cause = new IllegalStateException("not the JSON expected");
+        IllegalArgumentException error = new IllegalArgumentException(cause);
+        cause.initCause(error);
+
+        assertThatThrownBy(() -> client.get(() -> {
+            throw error;
+        })).isSameAs(error);
+
+        verify(breaker).success(API);
+    }
+
+    @Test
+    void anAnswerCutOnItsWayIsAnOutage() {
+        assertThatThrownBy(() -> client.get(() -> {
+            throw new IllegalStateException(new UncheckedIOException(new IOException("Connection reset")));
         })).isInstanceOf(PrimUnavailableException.class);
 
         verify(breaker).failure(eq(API), anyString(), eq(false));
@@ -149,7 +179,8 @@ class PrimClientTest {
 
         assertThat(client.getWithHeaders(headers, "ok")).isEqualTo("ok");
 
-        verify(quota).observe(API, 20000, 19996);
+        // Counted on the day it was asked, whenever it is answered
+        verify(quota).observe(API, DAY, 20000, 19996);
     }
 
     @Test
@@ -159,8 +190,8 @@ class PrimClientTest {
 
         client.getWithHeaders(headers, "ok");
 
-        verify(quota, never()).observe(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(),
-            org.mockito.ArgumentMatchers.anyInt());
+        verify(quota, never()).observe(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test

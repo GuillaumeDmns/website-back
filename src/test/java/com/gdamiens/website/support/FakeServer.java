@@ -54,10 +54,18 @@ public final class FakeServer implements AutoCloseable {
         }
     }
 
-    public record Response(int status, String contentType, byte[] body, Map<String, String> headers) {
+    /**
+     * @param cut the connection is closed before the end of the body announced
+     */
+    public record Response(int status, String contentType, byte[] body, Map<String, String> headers, boolean cut) {
 
         public Response(int status, String contentType, byte[] body) {
-            this(status, contentType, body, Map.of());
+            this(status, contentType, body, Map.of(), false);
+        }
+
+        /** The same answer cut in the middle of its body */
+        public Response cutHalfway() {
+            return new Response(status, contentType, body, headers, true);
         }
 
         public static Response json(String json) {
@@ -80,7 +88,7 @@ public final class FakeServer implements AutoCloseable {
         public Response withHeader(String name, String value) {
             Map<String, String> more = new java.util.HashMap<>(headers);
             more.put(name, value);
-            return new Response(status, contentType, body, Map.copyOf(more));
+            return new Response(status, contentType, body, Map.copyOf(more), cut);
         }
     }
 
@@ -151,7 +159,11 @@ public final class FakeServer implements AutoCloseable {
             exchange.getResponseHeaders().set("Content-Type", response.contentType());
             response.headers().forEach(exchange.getResponseHeaders()::set);
             exchange.sendResponseHeaders(response.status(), response.body().length == 0 ? -1 : response.body().length);
-            if (response.body().length > 0) {
+            if (response.cut()) {
+                exchange.getResponseBody().write(response.body(), 0, response.body().length / 2);
+                // Sent before the connection is closed: else nothing would be, not even the status
+                exchange.getResponseBody().flush();
+            } else if (response.body().length > 0) {
                 try (OutputStream out = exchange.getResponseBody()) {
                     out.write(response.body());
                 }
