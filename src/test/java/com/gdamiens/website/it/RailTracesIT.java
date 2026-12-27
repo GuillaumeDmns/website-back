@@ -93,6 +93,40 @@ class RailTracesIT extends IntegrationTest {
     }
 
     @Test
+    void theMapOfTheNetworkIsSentAgainOnlyOnceChanged() {
+        Api device = guest();
+        Api.Response paths = device.get("/api/v2/line-paths");
+        Api.Response stations = device.get("/api/v2/stations");
+        // Weak: a strong one would have Tomcat send the paths uncompressed
+        assertThat(paths.header("ETag")).startsWith("W/\"");
+        assertThat(device.withHeader("Accept-Encoding", "gzip").get("/api/v2/stations").header("Content-Encoding")).isEqualTo("gzip");
+        assertThat(stations.header("ETag")).startsWith("W/\"").isNotEqualTo(paths.header("ETag"));
+
+        Api withPaths = device.withHeader("If-None-Match", paths.header("ETag"));
+        Api withStations = device.withHeader("If-None-Match", stations.header("ETag"));
+        for (Api.Response kept : List.of(withPaths.get("/api/v2/line-paths"), withStations.get("/api/v2/stations"))) {
+            assertThat(kept.status()).isEqualTo(304);
+            assertThat(kept.body()).isEmpty();
+            assertThat(kept.header("Cache-Control")).isEqualTo("private, max-age=600");
+        }
+        assertThat(withPaths.get("/api/v2/line-paths").header("ETag")).isEqualTo(paths.header("ETag"));
+
+        // The traces alone imported again: other paths, the same stations
+        ExternalApis.serveRailTraces(EXTERNAL, MiniTraces.withoutJoinville(), MiniTraces.VERSION);
+        admin.post("/api/admin/actions/rail-traces");
+        Api.Response changed = withPaths.get("/api/v2/line-paths");
+        assertThat(changed.status()).isEqualTo(200);
+        assertThat(changed.header("ETag")).isNotEqualTo(paths.header("ETag"));
+        assertThat(changed.json()).isNotEmpty();
+        assertThat(withStations.get("/api/v2/stations").status()).isEqualTo(304);
+
+        // Imported without any change to the map: nothing to send
+        ExternalApis.serveRailTraces(EXTERNAL, MiniTraces.network(), MiniTraces.VERSION);
+        admin.post("/api/admin/actions/rail-traces");
+        assertThat(withPaths.get("/api/v2/line-paths").status()).isEqualTo(304);
+    }
+
+    @Test
     void importsOnlyANewVersion() {
         int exports = EXTERNAL.requests(EXPORT).size();
 
