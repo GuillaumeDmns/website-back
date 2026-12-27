@@ -108,6 +108,89 @@ class AlertsIT extends IntegrationTest {
     }
 
     @Test
+    void anAlertNtfyDidNotTakeIsSentAgain() {
+        Api admin = quietLogs();
+        try {
+            EXTERNAL.on("/ntfy/admin-topic", Response.status(503));
+            raiseLogs();
+            alerts.check();
+            assertThat(pushedLogs(0)).as("tried").isNotEmpty();
+
+            int down = EXTERNAL.requests("/ntfy/admin-topic").size();
+            EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
+            alerts.check();
+            alerts.check();
+
+            assertThat(pushedLogs(down)).singleElement().satisfies(body -> assertThat(body).doesNotContain("ésolu"));
+        } finally {
+            admin.post("/api/admin/actions/logs-clear");
+        }
+    }
+
+    @Test
+    void anAlertResolvedBeforeItCouldBeSentIsSentOnce() {
+        Api admin = quietLogs();
+        EXTERNAL.on("/ntfy/admin-topic", Response.status(503));
+        raiseLogs();
+        admin.post("/api/admin/actions/logs-clear");
+        alerts.check();
+        alerts.check();
+
+        int down = EXTERNAL.requests("/ntfy/admin-topic").size();
+        EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
+        alerts.check();
+        alerts.check();
+
+        assertThat(pushedLogs(down)).singleElement().satisfies(body -> assertThat(body).endsWith(" (résolu)"));
+    }
+
+    @Test
+    void anAlertMutedBeforeItCouldBeSentIsNotSent() {
+        Api admin = quietLogs();
+        try {
+            EXTERNAL.on("/ntfy/admin-topic", Response.status(503));
+            raiseLogs();
+            admin.post("/api/admin/actions/alert-mute", Map.of("id", "logs"));
+            // Resolved, which ends the mute, still without ntfy
+            admin.post("/api/admin/actions/logs-clear");
+            alerts.check();
+            alerts.check();
+
+            int down = EXTERNAL.requests("/ntfy/admin-topic").size();
+            EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
+            alerts.check();
+
+            assertThat(pushedLogs(down)).isEmpty();
+        } finally {
+            admin.post("/api/admin/actions/alert-unmute", Map.of("id", "logs"));
+        }
+    }
+
+    /** No error logged, every other alert raised and sent */
+    private Api quietLogs() {
+        EXTERNAL.on("/ntfy/admin-topic", Response.json("{}"));
+        Api admin = admin().api();
+        admin.post("/api/admin/actions/logs-clear");
+        alerts.check();
+        alerts.check();
+        return admin;
+    }
+
+    private void raiseLogs() {
+        for (int i = 0; i < Alerts.ERRORS_PER_HOUR; i++) {
+            LoggerFactory.getLogger(AlertsIT.class).error("Failure {} of the test", i);
+        }
+        alerts.check();
+        assertThat(alerts.check().raised()).contains("logs");
+    }
+
+    /** The notifications of the errors logged, from the [from]th request ntfy got */
+    private static List<String> pushedLogs(int from) {
+        return EXTERNAL.requests("/ntfy/admin-topic").stream().skip(from).map(request -> request.body())
+            .filter(body -> body.contains("erreurs journalisées")).toList();
+    }
+
+    @Test
     void raisesTheAppsErrorsManyOrNew() {
         LocalDate today = LocalDate.now(ZoneId.of("Europe/Paris"));
         MapSqlParameterSource yesterday = new MapSqlParameterSource("day", today.minusDays(1))

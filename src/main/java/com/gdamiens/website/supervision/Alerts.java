@@ -54,8 +54,8 @@ import java.util.concurrent.TimeUnit;
  * What needs an admin's look, worked out every minute from the state of the service (the thresholds website-admin
  * showed): GTFS and IDFM's rail traces, PRIM circuits and quotas, sites and certificates, disk and memory, security,
  * failing tasks, errors logged. An alert present at two checks in a row is raised (pushed to ntfy when {@code application.alerts.ntfy-url}
- * is set), and resolved once absent at two checks in a row: a single missed check notifies nobody. The raised alerts
- * and the last {@link #HISTORY} events live in memory.
+ * is set), and resolved once absent at two checks in a row: a single missed check notifies nobody. What ntfy doesn't
+ * take is sent again at the next checks. The raised alerts and the last {@link #HISTORY} events live in memory.
  */
 @Component
 public class Alerts {
@@ -63,6 +63,12 @@ public class Alerts {
     private static final Logger log = LoggerFactory.getLogger(Alerts.class);
 
     static final int HISTORY = 100;
+
+    /** The alerts' notifications' */
+    private static final String TITLE = "Administration";
+
+    /** Notifications ntfy didn't take kept to be sent again, the oldest given up beyond */
+    static final int UNSENT = 20;
 
     /** Checks in a row before an alert is raised or resolved */
     static final int STREAK = 2;
@@ -163,6 +169,13 @@ public class Alerts {
     private record Sample(Instant at, int used) {
     }
 
+    /** @param untold raised and resolved before anything could be sent: told at once */
+    private record Unsent(Event event, boolean untold) {
+    }
+
+    /** What became of a notification: a {@link #REFUSED} one would be again */
+    private enum Outcome { TAKEN, REFUSED, NO_ANSWER }
+
     private record Found(String id, String kind, String tone, String text) {
     }
 
@@ -214,6 +227,9 @@ public class Alerts {
     private final Map<String, Found> raised = new LinkedHashMap<>();
 
     private final Deque<Event> history = new ArrayDeque<>();
+
+    /** In the order they happened */
+    private final Deque<Unsent> unsent = new ArrayDeque<>();
 
     private List<Alert> current = List.of();
 
@@ -313,6 +329,7 @@ public class Alerts {
                 removeMute(mute.id());
             }
         }
+        sendUnsent();
         List<Found> found = find(now);
         Map<String, Found> byId = new LinkedHashMap<>();
         found.forEach(alert -> byId.putIfAbsent(alert.id(), alert));
@@ -373,7 +390,7 @@ public class Alerts {
      * @return whether ntfy took it
      */
     public boolean sendTest() {
-        return notify("Notification de test de l'administration : les alertes arriveront ici.", "default", "test_tube");
+        return push(TITLE, "Notification de test de l'administration : les alertes arriveront ici.", "default", "test_tube");
     }
 
     private void event(Event event) {
@@ -382,14 +399,37 @@ public class Alerts {
             history.removeLast();
         }
         log.info("Alert {} {}: {}", event.resolved() ? "resolved" : "raised", event.id(), event.text());
+        boolean untold = event.resolved() && unsent.removeIf(waiting -> waiting.event().id().equals(event.id()) && !waiting.event().resolved());
         if (muted(event.id())) {
             return;
         }
-        if (event.resolved()) {
-            notify("Résolu : " + event.text(), "low", "white_check_mark");
-        } else {
-            notify(event.text(), "bad".equals(event.tone()) ? "high" : "default", "bad".equals(event.tone()) ? "rotating_light" : "warning");
+        unsent.addLast(new Unsent(event, untold));
+        // Others wait already: ntfy has just been tried
+        if (unsent.size() == 1) {
+            sendUnsent();
+        } else if (unsent.size() > UNSENT) {
+            unsent.removeFirst();
         }
+    }
+
+    /** Sends the notifications waiting, in order, up to the first one ntfy doesn't take: each try may last 10 s */
+    private void sendUnsent() {
+        while (!unsent.isEmpty()) {
+            Unsent next = unsent.getFirst();
+            if (!muted(next.event().id()) && notify(next) == Outcome.NO_ANSWER) {
+                return;
+            }
+            unsent.removeFirst();
+        }
+    }
+
+    private Outcome notify(Unsent notification) {
+        Event event = notification.event();
+        if (event.resolved()) {
+            return post(TITLE, notification.untold() ? event.text() + " (résolu)" : "Résolu : " + event.text(), "low", "white_check_mark");
+        }
+        boolean bad = "bad".equals(event.tone());
+        return post(TITLE, event.text(), bad ? "high" : "default", bad ? "rotating_light" : "warning");
     }
 
     /**
@@ -398,11 +438,7 @@ public class Alerts {
      * @return whether ntfy took it
      */
     public boolean push(String title, String text, String priority, String tags) {
-        return send(title, text, priority, tags);
-    }
-
-    private boolean notify(String text, String priority, String tags) {
-        return send("Administration", text, priority, tags);
+        return post(title, text, priority, tags) == Outcome.TAKEN;
     }
 
     /**
@@ -416,10 +452,10 @@ public class Alerts {
         return "=?UTF-8?B?" + Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8)) + "?=";
     }
 
-    private boolean send(String title, String text, String priority, String tags) {
+    private Outcome post(String title, String text, String priority, String tags) {
         String url = settings.getNtfyUrl();
         if (url == null || url.isBlank()) {
-            return false;
+            return Outcome.REFUSED;
         }
         try {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
@@ -435,15 +471,16 @@ public class Alerts {
             HttpResponse<Void> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.discarding());
             if (response.statusCode() >= 300) {
                 log.warn("Alert not pushed: ntfy answered {}", response.statusCode());
-                return false;
+                // Its limit reached (429) or down: later. A topic or a token it doesn't want: never
+                return response.statusCode() == 429 || response.statusCode() >= 500 ? Outcome.NO_ANSWER : Outcome.REFUSED;
             }
-            return true;
+            return Outcome.TAKEN;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return false;
+            return Outcome.NO_ANSWER;
         } catch (Exception e) {
             log.warn("Alert not pushed: {}", e.getClass().getSimpleName());
-            return false;
+            return Outcome.NO_ANSWER;
         }
     }
 
