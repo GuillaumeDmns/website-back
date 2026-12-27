@@ -43,8 +43,9 @@ import static java.util.Map.entry;
  * Unified search, without Navitia whenever possible (its quota is for the journeys): lines from the GTFS by name, stop
  * areas from the GTFS ({@link StopSearch}), addresses from the IGN Géoplateforme, places from OpenStreetMap through
  * Photon (shops, cafés, cinemas, chains: the IGN only knows public places), the IGN's when Photon fails, and the
- * closest of a kind for a word such as "pharmacie". Navitia {@code places} only answers when both fail or nothing else
- * found anything. Also the address of a position (reverse geocoding, Géoplateforme).
+ * closest of a kind for a word such as "pharmacie". Navitia {@code places} only answers when the Géoplateforme
+ * fails, never when nothing is found: any mistyped text would use up the journeys' quota. Also the address of a position
+ * (reverse geocoding, Géoplateforme).
  */
 @Service
 public class SearchService {
@@ -120,8 +121,11 @@ public class SearchService {
         entry("commissariat", List.of("amenity:police")),
         entry("police", List.of("amenity:police")));
 
-    /** At most this long a search waits for Photon */
-    private static final Duration PHOTON_WAIT = Duration.ofMillis(1500);
+    /** Characters of a text searched, longer than any address: the rest is left out */
+    private static final int MAX_LENGTH = 100;
+
+    /** At most this long a search waits for Photon and the Géoplateforme */
+    private static final Duration GEOCODERS_WAIT = Duration.ofMillis(1500);
 
     /** How far the closest places of a kind are looked for (km) */
     private static final double CLOSEST_RADIUS_KM = 2;
@@ -152,8 +156,8 @@ public class SearchService {
 
     private final NavitiaClient navitiaClient;
 
-    /** Photon asked while the Géoplateforme is: the search waits for the slower of the two, not for both in turn */
-    private final ExecutorService photonExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    /** Photon and the Géoplateforme asked at once: the search waits for the slower of the two, not for both in turn */
+    private final ExecutorService geocodersExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     /** Per text and area (about 1 km), or per kind and area (about 200 m) for the closest */
     private final TtlCache<String, List<PlaceResult>> photonCache = new TtlCache<>(Duration.ofMinutes(10), 5000);
@@ -189,7 +193,7 @@ public class SearchService {
      * @param lat the caller's position (null when unknown): closer stop areas, addresses and places first
      */
     public SearchResult search(String query, int limit, Double lat, Double lon) {
-        String normalized = normalize(query);
+        String normalized = normalize(StringUtils.left(query, MAX_LENGTH));
         if (normalized.isEmpty()) {
             return new SearchResult(List.of(), List.of());
         }
@@ -197,12 +201,18 @@ public class SearchService {
         List<LineSummary> lines = searchLines(normalized);
         // A kind of place near the caller ("pharmacie"): the closest ones
         List<String> tags = lat == null || lon == null ? null : categoryTags(normalized);
+        // A slow one (a public instance) is not waited for: the others' places meanwhile, its answer cached for the next keystroke
         CompletableFuture<List<PlaceResult>> osm = CompletableFuture.supplyAsync(
-            () -> tags != null ? closestPlaces(normalized, tags, lat, lon, limit) : osmPlaces(normalized, limit, lat, lon), photonExecutor);
+            () -> tags != null ? closestPlaces(normalized, tags, lat, lon, limit) : osmPlaces(normalized, limit, lat, lon), geocodersExecutor)
+            .completeOnTimeout(null, GEOCODERS_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        CompletableFuture<List<PlaceResult>> addresses = CompletableFuture.supplyAsync(() -> geoPlaces(normalized, limit, lat, lon), geocodersExecutor);
+        CompletableFuture<List<PlaceResult>> addressesWait = addresses.copy().completeOnTimeout(null, GEOCODERS_WAIT.toMillis(), TimeUnit.MILLISECONDS);
         List<PlaceResult> stops = stopSearch.search(normalized, lat, lon, limit);
-        List<PlaceResult> geo = geoPlaces(normalized, limit, lat, lon);
-        // A slow Photon (a public instance) is not waited for: the Géoplateforme's places meanwhile, its answer cached for the next keystroke
-        List<PlaceResult> places = osm.completeOnTimeout(null, PHOTON_WAIT.toMillis(), TimeUnit.MILLISECONDS).join();
+        List<PlaceResult> places = osm.join();
+        addressesWait.join();
+        // Not answered yet is not failed: its answer is on the way
+        boolean late = !addresses.isDone();
+        List<PlaceResult> geo = late ? null : addresses.join();
         if (tags != null && places != null && !places.isEmpty()) {
             // Then the stop areas named so, typed on the way to them ("Hôtel de Ville", "Mairie de Montreuil"): half at most
             List<PlaceResult> namedStops = stops.stream().filter(stop -> namedAfter(normalized, stop)).limit(limit / 2).toList();
@@ -210,8 +220,9 @@ public class SearchService {
         }
         List<PlaceResult> osmPlaces = tags == null ? places : null;
         List<PlaceResult> others = others(geo, osmPlaces);
-        if (geo == null || stops.isEmpty() && others.isEmpty() && lines.isEmpty()) {
-            // Navitia's addresses and places instead of the Géoplateforme's, then OpenStreetMap's
+        if (geo == null && (!late || lines.isEmpty() && stops.isEmpty() && others.isEmpty())) {
+            // Navitia's addresses and places instead of the Géoplateforme's, then OpenStreetMap's; when it is only late,
+            // rather than nothing: Navitia's quota is the journeys'
             others = Stream.concat(navitiaPlaces(normalized, limit, stops.isEmpty()).stream(),
                 Objects.requireNonNullElse(osmPlaces, List.<PlaceResult>of()).stream()).toList();
         }

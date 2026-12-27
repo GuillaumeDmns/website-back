@@ -19,7 +19,8 @@ public class RailTraceWatcher {
         this.railTraceService = railTraceService;
     }
 
-    @Scheduled(initialDelay = 3, fixedDelay = 360, timeUnit = TimeUnit.MINUTES)
+    /** On a thread of its own ({@link GtfsUpdateWatcher#importNewVersion}): it may wait for a GTFS import to end */
+    @Scheduled(initialDelay = 3, fixedRate = 360, timeUnit = TimeUnit.MINUTES)
     public void importNewVersion() {
         railTraceService.importNewVersion();
     }

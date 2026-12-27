@@ -12,15 +12,19 @@ import com.gdamiens.website.controller.object.v2.ScheduledRide;
 import com.gdamiens.website.controller.object.v2.StopAreaSummary;
 import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.model.TransportMode;
+import com.gdamiens.website.utils.ParisTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -112,6 +116,45 @@ class LineAlternativesTest {
     }
 
     @Test
+    void leavesDatabaseConnectionsToTheOthersWhenManySearchesComeAtOnce() throws InterruptedException {
+        NetworkService network = mock(NetworkService.class);
+        RideService rides = mock(RideService.class);
+        when(network.getStopAreaSummary(anyString())).thenAnswer(call -> Optional.of(stopArea(call.getArgument(0), List.of(RER_A, J))));
+        AtomicInteger reading = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        AtomicInteger read = new AtomicInteger();
+        // Nothing cached, as after a GTFS import: each read of the database takes its time
+        when(network.getLineDetail(anyString())).thenAnswer(call -> read(reading, most, read,
+            Optional.of(detail(J, IntStream.range(0, 20).mapToObj(i -> branch(SARTROUVILLE, "IDFM:9" + i)).toArray(LineBranch[]::new)))));
+        when(rides.scheduledDay(anyString(), anyString(), anyString(), any())).thenAnswer(call -> read(reading, most, read, every(15, 13)));
+        LineAlternatives alternatives = new LineAlternatives(network, rides);
+
+        List<List<JourneyOption>> searches = IntStream.range(0, 20)
+            .mapToObj(i -> List.of(journey(transit(RER_A, SARTROUVILLE, "IDFM:9" + i, 780)))).toList();
+        searches.forEach(alternatives::lookUp);
+        // The J's branches, then the RER A's rides and the J's, for each search
+        for (int i = 0; i < 200 && read.get() < 20 * 3; i++) {
+            Thread.sleep(50);
+        }
+
+        assertThat(read).hasValue(20 * 3);
+        assertThat(most.get()).isLessThanOrEqualTo(JourneyLookups.AT_ONCE);
+        // Asked again, each has its other line
+        for (List<JourneyOption> search : searches) {
+            assertThat(alternatives.withAlternatives(search, alternatives.lookUp(search)).getFirst().sections().getFirst().alternatives())
+                .containsExactly(J);
+        }
+    }
+
+    private static <T> T read(AtomicInteger reading, AtomicInteger most, AtomicInteger read, T value) throws InterruptedException {
+        most.accumulateAndGet(reading.incrementAndGet(), Math::max);
+        Thread.sleep(20);
+        reading.decrementAndGet();
+        read.incrementAndGet();
+        return value;
+    }
+
+    @Test
     void findsTheLinesDoingTheSameRide() {
         NetworkService network = mock(NetworkService.class);
         RideService rides = mock(RideService.class);
@@ -144,6 +187,28 @@ class LineAlternativesTest {
         verify(network, never()).getLineDetail(L.id());
         verify(rides, never()).scheduledDay(eq(BACKWARDS.id()), eq(SARTROUVILLE), eq(POISSY), any());
         verify(rides).scheduledDay(eq(BACKWARDS.id()), eq(POISSY), eq(SARTROUVILLE), any());
+    }
+
+    @Test
+    void findsAfterMidnightTheLinesOfTheNextDaysCalendar() {
+        // A ride at 0:20: the RER A's is on the evening's GTFS day (24:20), the J's on the next one
+        NetworkService network = mock(NetworkService.class);
+        RideService rides = mock(RideService.class);
+        LocalDate evening = LocalDate.of(2026, 12, 4);
+        Instant departure = ParisTime.ofServiceDay(evening, 24 * 3600 + 1200);
+        for (String id : List.of(SARTROUVILLE, POISSY)) {
+            when(network.getStopAreaSummary(id)).thenReturn(Optional.of(stopArea(id, List.of(RER_A, J))));
+        }
+        when(network.getLineDetail(J.id())).thenReturn(Optional.of(detail(J, branch(SARTROUVILLE, POISSY))));
+        when(rides.scheduledDay(RER_A.id(), SARTROUVILLE, POISSY, evening)).thenReturn(List.of(ride(departure, 13)));
+        when(rides.scheduledDay(J.id(), SARTROUVILLE, POISSY, evening.plusDays(1))).thenReturn(List.of(ride(departure.plusSeconds(600), 10)));
+        LineAlternatives alternatives = new LineAlternatives(network, rides);
+
+        JourneySection section = new JourneySection(Kind.TRANSIT, departure, departure.plusSeconds(780), 780, new JourneyPoint(SARTROUVILLE, 48.9, 2.1, SARTROUVILLE),
+            new JourneyPoint(POISSY, 48.9, 2.0, POISSY), RER_A, POISSY, List.of(), List.of(), List.of(), false, null, null, List.of(), List.of());
+        List<JourneyOption> journeys = List.of(journey(section));
+
+        assertThat(alternatives.withAlternatives(journeys, alternatives.lookUp(journeys)).getFirst().sections().getFirst().alternatives()).containsExactly(J);
     }
 
     @Test

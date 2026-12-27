@@ -1,14 +1,17 @@
 package com.gdamiens.website.it;
 
+import com.gdamiens.website.client.ApiQuota;
 import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.FakeServer.Request;
 import com.gdamiens.website.support.FakeServer.Response;
+import com.gdamiens.website.support.Fixtures;
 import com.gdamiens.website.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -139,6 +142,31 @@ class JourneysIT extends IntegrationTest {
         assertThat(user.get("/api/v2/journeys?from=Chatelet&to=IDFM:70002").status()).isEqualTo(400);
         EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(400, "{\"error\":{\"id\":\"unknown_object\"}}"));
         assertThat(user.get(journey()).status()).isEqualTo(400);
+        assertThat(user.get(walk()).status()).isEqualTo(400);
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"unknown_object\"}}"));
+        assertThat(user.get(journey()).status()).isEqualTo(400);
+    }
+
+    /** Our key or its quota refused by PRIM: the place asked for has nothing wrong, and the search isn't counted */
+    @Test
+    void primRefusingUsIsNoUnknownPlace() {
+        Api guest = guest();
+        for (int status : new int[]{401, 403, 429}) {
+            EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(status, "{\"message\":\"Refused\"}"));
+            for (int i = 0; i < 2; i++) {
+                for (String search : List.of(journey(), walk())) {
+                    circuitBreaker.success(ApiQuota.Api.NAVITIA);
+                    Api.Response refused = guest.get(search);
+                    assertThat(refused.status()).as("%s after %d", search, status).isEqualTo(503);
+                    assertThat(refused.json().path("code").asString()).isEqualTo("prim_unavailable");
+                }
+            }
+        }
+        circuitBreaker.success(ApiQuota.Api.NAVITIA);
+
+        // More searches than a guest has a day: the next one still goes through
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"no_solution\"}}"));
+        assertThat(guest.get(journey()).status()).isEqualTo(200);
     }
 
     @Test
@@ -154,6 +182,29 @@ class JourneysIT extends IntegrationTest {
 
         assertThat(limited.status()).isEqualTo(429);
         assertThat(limited.json().path("code").asString()).isEqualTo("guest_journey_limit");
+    }
+
+    @Test
+    void aSearchThatFailsIsNotCounted() {
+        Api guest = guest();
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.status(503));
+        String walk = walk();
+        // Navitia down, then no longer called
+        for (int i = 0; i < 6; i++) {
+            assertThat(guest.get(journey()).status()).isIn(502, 503);
+            assertThat(guest.get(walk).status()).isIn(502, 503);
+        }
+        circuitBreaker.success(ApiQuota.Api.NAVITIA);
+
+        // A search refused or without any journey is one: nine and the tenth
+        EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"no_solution\"}}"));
+        for (int i = 0; i < 4; i++) {
+            assertThat(guest.get(journey()).status()).isEqualTo(200);
+            assertThat(guest.get(walk).status()).isEqualTo(404);
+        }
+        assertThat(guest.get("/api/v2/journeys?from=nowhere&to=IDFM:70002").status()).isEqualTo(400);
+        assertThat(guest.get(journey()).status()).isEqualTo(200);
+        assertThat(guest.get(journey()).status()).isEqualTo(429);
     }
 
     @Test
@@ -203,9 +254,44 @@ class JourneysIT extends IntegrationTest {
         assertThat(bike.path("sections").path(1).path("length").asInt()).isEqualTo(2600);
     }
 
+    @Test
+    void asksForAVelibPathAgainAfterAFailureOnly() {
+        // The stations the other way round: a pair no other test rides
+        String search = "/api/v2/journeys?from=48.8443,2.3730&to=48.8584,2.3470&bikeShare=true&datetime=2026-10-10T09:0";
+        Api user = newUser().api();
+        AtomicBoolean down = new AtomicBoolean(true);
+        EXTERNAL.on("/prim/v2/navitia/journeys", request -> request.param("direct_path") == null
+            ? Response.json(Fixtures.read("navitia/journeys.json"))
+            : down.get() ? Response.status(500) : Response.json(Fixtures.read("navitia/walking-path.json")));
+
+        // Navitia down: the straight line between the stations, not kept
+        assertThat(velibRide(user.get(search + "0:00Z").json()).path("shape")).hasSize(2);
+        assertThat(walkingPathRequests()).hasSize(1);
+
+        // Back: its path, asked once for the day
+        down.set(false);
+        assertThat(velibRide(user.get(search + "1:00Z").json()).path("length").asInt()).isEqualTo(2600);
+        assertThat(velibRide(user.get(search + "2:00Z").json()).path("length").asInt()).isEqualTo(2600);
+        assertThat(walkingPathRequests()).hasSize(2);
+    }
+
+    private static JsonNode velibRide(JsonNode plan) {
+        return plan.path("journeys").values().stream().filter(journey -> "bike_share".equals(journey.path("type").asString()))
+            .findFirst().orElseThrow().path("sections").path(1);
+    }
+
+    private static List<Request> walkingPathRequests() {
+        return EXTERNAL.requests("/prim/v2/navitia/journeys").stream().filter(request -> request.param("direct_path") != null).toList();
+    }
+
     /** A search no other test made */
     private static String journey() {
         return String.format(Locale.ROOT, "/api/v2/journeys?from=%.4f,2.3200&to=IDFM:70002", 48.80 + PLACES.incrementAndGet() * 0.001);
+    }
+
+    /** The walk of a search no other test made */
+    private static String walk() {
+        return journey().replace("/journeys?", "/journeys/walk?");
     }
 
     private static List<Request> navitiaJourneyRequests() {

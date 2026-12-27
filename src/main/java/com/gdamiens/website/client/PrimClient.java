@@ -13,7 +13,11 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
+import tools.jackson.core.exc.JacksonIOException;
+import tools.jackson.core.exc.UnexpectedEndOfInputException;
 
+import java.io.IOException;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -51,7 +55,7 @@ public abstract class PrimClient {
     /**
      * Makes a request for [feature]: refused at once while {@link PrimCircuitBreaker} has stopped calling its API,
      * else counted against its quota ({@link ApiQuota}, which also reads PRIM's own count in the answer's headers)
-     * and its outcome reported to the circuit breaker. No answer, a 5xx or a 429 become a
+     * and its outcome reported to the circuit breaker. No answer, one cut on its way, a 5xx or a 429 become a
      * {@link PrimUnavailableException} (a {@link NavitiaException} is rethrown as is, its callers read the status).
      *
      * @return the body of the answer
@@ -59,6 +63,7 @@ public abstract class PrimClient {
     protected <T> T call(ApiQuota.Feature feature, Supplier<ResponseEntity<T>> request) {
         ApiQuota.Api api = feature.api();
         circuitBreaker.beforeCall(api);
+        LocalDate asked = apiQuota.day();
         try {
             apiQuota.consume(feature);
         } catch (RuntimeException e) {
@@ -71,7 +76,7 @@ public abstract class PrimClient {
             ResponseEntity<T> response = request.get();
             answered = true;
             circuitBreaker.success(api);
-            observeQuota(api, response.getHeaders());
+            observeQuota(api, asked, response.getHeaders());
             return response.getBody();
         } catch (ResourceAccessException e) {
             circuitBreaker.failure(api, e.getMessage(), false);
@@ -93,6 +98,10 @@ public abstract class PrimClient {
             }
             throw e;
         } catch (RuntimeException e) {
+            if (isCut(e)) {
+                circuitBreaker.failure(api, "answer cut: " + e.getMessage(), false);
+                throw new PrimUnavailableException(api + "'s answer was cut: " + e.getMessage());
+            }
             // An answer that can't be read: PRIM is up
             answered = true;
             circuitBreaker.success(api);
@@ -105,11 +114,11 @@ public abstract class PrimClient {
     }
 
     /** {@code x-ratelimit-limit-day} and {@code x-ratelimit-remaining-day}, when PRIM gives them */
-    private void observeQuota(ApiQuota.Api api, HttpHeaders headers) {
+    private void observeQuota(ApiQuota.Api api, LocalDate asked, HttpHeaders headers) {
         Integer limit = intHeader(headers, "x-ratelimit-limit-day");
         Integer remaining = intHeader(headers, "x-ratelimit-remaining-day");
         if (limit != null && remaining != null) {
-            apiQuota.observe(api, limit, remaining);
+            apiQuota.observe(api, asked, limit, remaining);
         }
     }
 
@@ -120,6 +129,17 @@ public abstract class PrimClient {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /** Whether the answer stopped on its way: Jackson wraps the connection's error, or finds the end too early */
+    private static boolean isCut(Throwable error) {
+        // A chain of causes may loop: ten are more than any has
+        for (int depth = 0; error != null && depth < 10; depth++, error = error.getCause()) {
+            if (error instanceof IOException || error instanceof JacksonIOException || error instanceof UnexpectedEndOfInputException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isOutage(HttpStatusCode status) {

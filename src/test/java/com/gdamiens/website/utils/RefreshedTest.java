@@ -71,6 +71,36 @@ class RefreshedTest {
     }
 
     @Test
+    void anErrorDoesNotStopTheReloads() {
+        Refreshed<Integer> value = refreshed(Duration.ofSeconds(5), () -> {
+            int load = loads.incrementAndGet();
+            if (load == 2) {
+                throw new AssertionError("a class missing from a jar");
+            }
+            return load;
+        });
+        value.get();
+        clock.advance(Duration.ofSeconds(61));
+
+        assertThat(value.get()).isEqualTo(1);
+        clock.advance(Refreshed.RETRY.plusSeconds(1));
+        assertThat(value.get()).isEqualTo(3);
+    }
+
+    @Test
+    void anErrorOfTheFirstLoadIsThrownThenForgotten() {
+        Refreshed<Integer> value = refreshed(MINUTE, () -> {
+            if (loads.incrementAndGet() == 1) {
+                throw new AssertionError("a class missing from a jar");
+            }
+            return loads.get();
+        });
+
+        assertThatThrownBy(value::get).isInstanceOf(AssertionError.class);
+        assertThat(value.get()).isEqualTo(2);
+    }
+
+    @Test
     void atOnceDoesNotWaitUnlessTheOneKeptIsTooOld() {
         CountDownLatch never = new CountDownLatch(1);
         Refreshed<Integer> value = refreshed(MINUTE, () -> {

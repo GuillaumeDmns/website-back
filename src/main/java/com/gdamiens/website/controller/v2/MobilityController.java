@@ -23,6 +23,7 @@ import com.gdamiens.website.controller.object.v2.Vehicle;
 import com.gdamiens.website.controller.object.v2.VehicleRun;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.model.TransportMode;
+import com.gdamiens.website.security.ClientAddress;
 import com.gdamiens.website.security.UsageBudgets;
 import com.gdamiens.website.service.BikeService;
 import com.gdamiens.website.service.DepartureService;
@@ -54,6 +55,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Mobility endpoints for the apps: compact DTOs, stop areas ({@code IDFM:71264}) and IDFM line ids ({@code C01371})
@@ -130,8 +132,8 @@ public class MobilityController {
         @RequestParam(defaultValue = "NORMAL") WalkingSpeed walkingSpeed,
         @Parameter(description = "At most this many transfers") @RequestParam(required = false) Integer maxTransfers,
         @Parameter(description = "Vélib allowed before and after public transport") @RequestParam(defaultValue = "false") boolean bikeShare) {
-        usageBudgets.consumeJourney(authentication, request.getRemoteAddr());
-        return journeyService.plan(new JourneyQuery(from, to, datetime, arriveBy, modes, wheelchair, walkingSpeed, maxTransfers, bikeShare));
+        return counted(authentication, request,
+            () -> journeyService.plan(new JourneyQuery(from, to, datetime, arriveBy, modes, wheelchair, walkingSpeed, maxTransfers, bikeShare)));
     }
 
     @GetMapping("/journeys/walk")
@@ -144,9 +146,21 @@ public class MobilityController {
         @Parameter(description = "lat,lon or stop area id", example = "48.8443,2.3730") @RequestParam String from,
         @Parameter(description = "lat,lon or stop area id", example = "IDFM:71264") @RequestParam String to,
         @RequestParam(defaultValue = "NORMAL") WalkingSpeed walkingSpeed) {
-        usageBudgets.consumeJourney(authentication, request.getRemoteAddr());
-        return journeyService.walk(from, to, walkingSpeed)
-            .orElseThrow(() -> new CustomException("No walking path between these places", HttpStatus.NOT_FOUND));
+        return counted(authentication, request, () -> journeyService.walk(from, to, walkingSpeed)
+            .orElseThrow(() -> new CustomException("No walking path between these places", HttpStatus.NOT_FOUND)));
+    }
+
+    /** A journey search counted in the caller's budgets, unless it fails on our side or PRIM's: not when it is refused or finds nothing */
+    private <T> T counted(Authentication authentication, HttpServletRequest request, Supplier<T> search) {
+        UsageBudgets.CountedJourney journey = usageBudgets.consumeJourney(authentication, ClientAddress.of(request));
+        try {
+            return search.get();
+        } catch (RuntimeException e) {
+            if (!(e instanceof CustomException answer) || answer.getHttpStatus().is5xxServerError()) {
+                journey.giveBack();
+            }
+            throw e;
+        }
     }
 
     @GetMapping("/search")
@@ -268,10 +282,14 @@ public class MobilityController {
     public Timetable getTimetable(@Parameter(hidden = true) HttpServletResponse response,
                                   @Parameter(example = "IDFM:71264") @PathVariable String stopAreaId,
                                   @Parameter(example = "C01742") @RequestParam String lineId,
-                                  @Parameter(description = "Service day, today by default (departures after midnight belong to the day before)")
-                                  @RequestParam(required = false) LocalDate date) {
-        LocalDate day = date == null ? LocalDate.now(ParisTime.ZONE) : date;
-        Timetable timetable = timetableService.getTimetable(stopAreaId, lineId, day)
+                                  @Parameter(description = "Day, today by default; with serviceDay, the service day running now by default (until 3:00, the day before)")
+                                  @RequestParam(required = false) LocalDate date,
+                                  @Parameter(description = "Whole service day, as the service hours: up to the last departure of the night, whichever calendar it is on, "
+                                      + "and without the night before's. By default the GTFS day alone, from midnight, with its departures after 24:00")
+                                  @RequestParam(defaultValue = "false") boolean serviceDay) {
+        LocalDate day = serviceDay ? serviceDay(date) : date == null ? LocalDate.now(ParisTime.ZONE) : date;
+        Timetable timetable = (serviceDay ? timetableService.getServiceDayTimetable(stopAreaId, lineId, day)
+            : timetableService.getTimetable(stopAreaId, lineId, day))
             .orElseThrow(() -> notFound("Stop area " + stopAreaId + " or line " + lineId));
         Freshness.say(response, Freshness.NETWORK);
         return timetable;

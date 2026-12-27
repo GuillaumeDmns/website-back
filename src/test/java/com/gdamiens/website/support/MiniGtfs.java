@@ -26,6 +26,9 @@ import java.util.zip.ZipOutputStream;
  *     <li>Bus 412 ({@code C00342}), a loop like the real one: from La Croix de Berny past Marcel Maillard (a quay on
  *     its way out), round Châtenay, back past Marcel Maillard (another quay of the stop area, on its way back) to
  *     Théâtre - Mairie and La Croix de Berny, 10 min between stops, every 20 min, day and night;</li>
+ *     <li>Bus 178 ({@code C01178}), its nights split between two days as IDFM does for the trains: Faubourg de l'Arche →
+ *     Gabriel Péri every 30 min from 6:00 to 23:30, the night before's last ones at 0:20 and 0:49 first; the 0:20 is on the
+ *     evening's day too, at 24:20;</li>
  *     <li>a transfer from Châtelet to Les Halles.</li>
  * </ul>
  * Every service runs every day from 2020 to 2099, the rail lines from 05:00 to 01:50 the next night.
@@ -49,6 +52,9 @@ public final class MiniGtfs {
     public static final String MARCEL_MAILLARD = "IDFM:70012";
     public static final String CHATENAY = "IDFM:70013";
     public static final String THEATRE_MAIRIE = "IDFM:70014";
+    /** Served by the bus 178 only */
+    public static final String FAUBOURG_DE_L_ARCHE = "IDFM:70015";
+    public static final String GABRIEL_PERI = "IDFM:70016";
     /** Marcel Maillard's quays: on the 412's way out, round the loop first, and on its way back */
     public static final String MAILLARD_OUT = "IDFM:12001";
     public static final String MAILLARD_BACK = "IDFM:12002";
@@ -61,6 +67,7 @@ public final class MiniGtfs {
     public static final String NOCTILIEN_11 = "C03000";
     public static final String BUS_341 = "C01294";
     public static final String BUS_412 = "C00342";
+    public static final String BUS_178 = "C01178";
 
     public record Stop(String id, String name, double lat, double lon) {
     }
@@ -82,7 +89,9 @@ public final class MiniGtfs {
             new Stop(CROIX_DE_BERNY, "Gare de la Croix de Berny", 48.7606, 2.3036),
             new Stop(MARCEL_MAILLARD, "Marcel Maillard", 48.7564, 2.2818),
             new Stop(CHATENAY, "Mairie de Châtenay-Malabry", 48.7651, 2.2647),
-            new Stop(THEATRE_MAIRIE, "Théâtre - Mairie", 48.7547, 2.2969))) {
+            new Stop(THEATRE_MAIRIE, "Théâtre - Mairie", 48.7547, 2.2969),
+            new Stop(FAUBOURG_DE_L_ARCHE, "Faubourg de l'Arche", 48.8965, 2.2391),
+            new Stop(GABRIEL_PERI, "Gabriel Péri", 48.9163, 2.2946))) {
             STOP_AREAS.put(stop.id(), stop);
         }
     }
@@ -133,6 +142,7 @@ public final class MiniGtfs {
         row("routes.txt", "IDFM:" + NOCTILIEN_11, "IDFM:Operator_101", "N11", "Noctilien N11", "", "3", "", "0E1E61", "FFFFFF");
         row("routes.txt", "IDFM:" + BUS_341, "IDFM:Operator_100", "341", "Bus 341", "", "3", "", "FFCD00", "000000");
         row("routes.txt", "IDFM:" + BUS_412, "IDFM:Operator_100", "412", "Bus 412", "", "3", "", "E3051B", "FFFFFF");
+        row("routes.txt", "IDFM:" + BUS_178, "IDFM:Operator_100", "178", "Bus 178", "", "3", "", "00643C", "FFFFFF");
 
         file("stops.txt", "stop_id,stop_code,stop_name,stop_desc,stop_lat,stop_lon,zone_id,stop_url,location_type,parent_station,wheelchair_boarding,platform_code");
         STOP_AREAS.values().forEach(stop -> row("stops.txt", stop.id(), "", stop.name(), "", coordinate(stop.lat()), coordinate(stop.lon()),
@@ -161,6 +171,8 @@ public final class MiniGtfs {
         quay(MAILLARD_BACK, MARCEL_MAILLARD, "3", "1", "");
         quay("IDFM:13001", CHATENAY, "3", "1", "");
         quay("IDFM:14001", THEATRE_MAIRIE, "3", "1", "");
+        quay("IDFM:15001", FAUBOURG_DE_L_ARCHE, "3", "1", "");
+        quay("IDFM:16001", GABRIEL_PERI, "3", "1", "");
         // Nation's ways out: numbered ones (2 before 10), then one without a number
         entrance("IDFM:StopPlaceEntrance:3", NATION, "", "Place de la Nation", 0.0006, 0.0004, "0");
         entrance("IDFM:StopPlaceEntrance:1", NATION, "10", "av. Dorian", -0.0004, -0.0011, "0");
@@ -206,6 +218,11 @@ public final class MiniGtfs {
         // Round the loop: 10 min from the way out to Châtenay, 20 min back to Marcel Maillard, 30 min to Théâtre - Mairie
         trips(BUS_412, "412", 0, "Gare de la Croix de Berny", List.of("IDFM:11001", MAILLARD_OUT, "IDFM:13001", MAILLARD_BACK,
             "IDFM:14001", "IDFM:11001"), 600, 3 * 3600, 26 * 3600 + 2400, 1200, false);
+        // The night before's last two, the day's, then the first of the next night's again
+        List<String> bus178 = List.of("IDFM:15001", "IDFM:16001");
+        trips(BUS_178, "178-N", 0, "Gabriel Péri", bus178, 600, 20 * 60, 49 * 60, 29 * 60, false);
+        trips(BUS_178, "178-D", 0, "Gabriel Péri", bus178, 600, 6 * 3600, 23 * 3600 + 1800, 1800, false);
+        trips(BUS_178, "178-E", 0, "Gabriel Péri", bus178, 600, 24 * 3600 + 20 * 60, 24 * 3600 + 20 * 60, 1800, false);
     }
 
     private void quay(String id, String stopArea, String zone, String wheelchair, String platform) {

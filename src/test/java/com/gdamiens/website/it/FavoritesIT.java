@@ -1,12 +1,24 @@
 package com.gdamiens.website.it;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.gdamiens.website.support.Api;
 import com.gdamiens.website.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,6 +39,42 @@ class FavoritesIT extends IntegrationTest {
             .containsExactly("1", "A", "38", "N11");
         assertThat(again.json().path("id").asLong()).isEqualTo(favorite.path("id").asLong());
         assertThat(user.get("/api/v2/me/favorites").json()).hasSize(1);
+    }
+
+    @Test
+    void savesAFavoriteOnceWhenAskedTenTimesAtOnce() {
+        LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        context.getLogger(Logger.ROOT_LOGGER_NAME).addAppender(logged);
+        try {
+            for (Map<String, Object> favorite : List.of(
+                Map.<String, Object>of("kind", "STOP", "stopAreaId", "IDFM:70001"),
+                Map.<String, Object>of("kind", "LINE", "lineId", "C01742"),
+                place("HOME", "Home"))) {
+                Api user = newUser().api();
+                List<Api.Response> answers;
+                try (ExecutorService executor = Executors.newFixedThreadPool(10)) {
+                    CountDownLatch together = new CountDownLatch(10);
+                    answers = IntStream.range(0, 10).mapToObj(i -> CompletableFuture.supplyAsync(() -> {
+                        together.countDown();
+                        try {
+                            together.await();
+                        } catch (InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                        return user.post("/api/v2/me/favorites", favorite);
+                    }, executor)).toList().stream().map(CompletableFuture::join).toList();
+                }
+
+                assertThat(answers).extracting(Api.Response::status).containsOnly(201);
+                assertThat(answers.stream().map(answer -> answer.json().path("id").asLong()).distinct()).hasSize(1);
+                assertThat(user.get("/api/v2/me/favorites").json()).hasSize(1);
+            }
+            assertThat(logged.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+        } finally {
+            context.getLogger(Logger.ROOT_LOGGER_NAME).detachAppender(logged);
+        }
     }
 
     @Test

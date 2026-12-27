@@ -33,9 +33,14 @@ public class RateLimiter {
      * {@code idleEviction} without use (at least its refill period, or its limits would reset).
      */
     public ConsumptionProbe tryConsume(String key, Duration idleEviction, Supplier<Bucket> newBucket) {
+        return bucket(key, idleEviction, newBucket).tryConsumeAndReturnRemaining(1);
+    }
+
+    /** The bucket of {@code key}, for who may give back what it takes; created and dropped as by {@link #tryConsume} */
+    Bucket bucket(String key, Duration idleEviction, Supplier<Bucket> newBucket) {
         Entry entry = buckets.computeIfAbsent(key, k -> new Entry(newBucket.get(), idleEviction.toNanos()));
         entry.lastAccessNanos = System.nanoTime();
-        return entry.bucket.tryConsumeAndReturnRemaining(1);
+        return entry.bucket;
     }
 
     /** Forgets every bucket: their limits changed (an admin's setting), everyone's counts start again */

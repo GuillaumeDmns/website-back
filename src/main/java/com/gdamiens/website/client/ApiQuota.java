@@ -20,6 +20,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -73,13 +74,22 @@ public class ApiQuota {
         JOURNEYS(Api.NAVITIA),
         /** Walking paths of the Vélib rides */
         WALKING_PATHS(Api.NAVITIA),
-        PLACES(Api.NAVITIA),
+        /** Every text typed asks its own while the Géoplateforme is down: the journeys keep the rest of the quota */
+        PLACES(Api.NAVITIA, 0.2),
         TRAFFIC(Api.DISRUPTIONS_BULK);
 
         private final Api api;
 
+        /** Part of the API's quota it may use, and of the guests' share of it */
+        private final double share;
+
         Feature(Api api) {
+            this(api, 1);
+        }
+
+        Feature(Api api, double share) {
             this.api = api;
+            this.share = share;
         }
 
         public Api api() {
@@ -103,6 +113,15 @@ public class ApiQuota {
 
     private final Map<Api, Observed> observed = new EnumMap<>(Api.class);
 
+    /**
+     * What each API had used at the end of the day before (PRIM's count, else ours), until PRIM is seen to have started
+     * again: the time it does isn't written anywhere
+     */
+    private final Map<Api, Integer> dayBefore = new ConcurrentHashMap<>();
+
+    /** From this hour, PRIM has started again whatever it says */
+    private static final int STARTED_AGAIN = 6;
+
     /** Read at each call: an admin may change the guests' share ({@code Settings}) */
     private final ApplicationProperties.Quota quota;
 
@@ -125,7 +144,8 @@ public class ApiQuota {
     /**
      * Counts a request for [feature] by the current caller
      *
-     * @throws QuotaExceededException 503 when the day's quota, or the guests' share for a guest, is used up
+     * @throws QuotaExceededException 503 when the day's quota, or the guests' share for a guest, is used up, or the part
+     *                                of it the feature may use
      */
     public void consume(Feature feature) {
         resetOnNewPeriod();
@@ -133,6 +153,9 @@ public class ApiQuota {
         Counters counter = counters.get(api);
 
         boolean guest = Role.isGuest(SecurityContextHolder.getContext().getAuthentication());
+        if (feature.share < 1) {
+            requireShare(feature, guest);
+        }
         if (guest) {
             int guestLimit = (int) (api.perDay * quota.getGuestShare());
             int guestHourLimit = Math.max(1, guestLimit / GUEST_HOURS);
@@ -156,9 +179,22 @@ public class ApiQuota {
         features.get(feature).day().incrementAndGet();
         if (guest) {
             features.get(feature).guestDay().incrementAndGet();
+            features.get(feature).guestHour().incrementAndGet();
         }
         if (count == limit / 2 || count == limit * 8 / 10) {
             log.warn("{} requests to {} today ({} allowed, {} by guests)", count, api, limit, counter.guestDay().get());
+        }
+    }
+
+    /** Read before the request is counted: simultaneous ones may go over the share by a few, never over the quota */
+    private void requireShare(Feature feature, boolean guest) {
+        Counters used = features.get(feature);
+        double guestLimit = feature.api.perDay * quota.getGuestShare() * feature.share;
+        if (guest && (used.guestDay().get() >= guestLimit || used.guestHour().get() >= guestLimit / GUEST_HOURS)) {
+            throw new QuotaExceededException("Guest share of " + feature.api + " for " + feature + " used up", QuotaExceededException.GUEST_QUOTA_EXHAUSTED);
+        }
+        if (used.day().get() >= feature.api.perDay * SAFETY * feature.share) {
+            throw new QuotaExceededException("Share of " + feature.api + " for " + feature + " used up", QuotaExceededException.QUOTA_EXHAUSTED);
         }
     }
 
@@ -178,19 +214,43 @@ public class ApiQuota {
 
     /**
      * PRIM's count, from the headers of its answer: the local count catches up with it (the key's other users count
-     * too), never goes back
+     * too), never goes back. An answer to a request of the day before is left out, and so is a count that still is the
+     * day before's: poured into the new day, it would slow the vehicles down, or stop them, until the next one.
      *
+     * @param asked     the {@link #day} the request was made: an answer coming after midnight counts the day before
      * @param limit     {@code x-ratelimit-limit-day}
      * @param remaining {@code x-ratelimit-remaining-day}
      */
-    public void observe(Api api, int limit, int remaining) {
+    public void observe(Api api, LocalDate asked, int limit, int remaining) {
         resetOnNewPeriod();
+        if (!asked.equals(day())) {
+            return;
+        }
         int used = Math.max(0, limit - remaining);
+        if (notStartedAgain(api, used)) {
+            return;
+        }
         observed.put(api, new Observed(used, limit, clock.instant()));
         counters.get(api).day().accumulateAndGet(used, Math::max);
         if (limit != api.perDay) {
             log.warn("PRIM's daily quota of {} is {}, not {}", api, limit, api.perDay);
         }
+    }
+
+    /** Whether PRIM's count, [used], still is the day before's: as high as it was then, in the first hours of the day */
+    private boolean notStartedAgain(Api api, int used) {
+        Integer before = dayBefore.get(api);
+        if (before == null) {
+            return false;
+        }
+        if (used >= before && currentHour().getHour() < STARTED_AGAIN) {
+            return true;
+        }
+        // Once a day: its time tells when PRIM starts its days
+        if (dayBefore.remove(api) != null) {
+            log.info("First count of {} by PRIM taken for today: {} used, {} the day before", api, used, before);
+        }
+        return false;
     }
 
     /**
@@ -266,6 +326,19 @@ public class ApiQuota {
             return;
         }
         boolean newDay = !now.toLocalDate().equals(hour.toLocalDate());
+        if (newDay) {
+            dayBefore.clear();
+            // Nothing used tells nothing of PRIM's count, nor does a day further back
+            if (now.toLocalDate().equals(hour.toLocalDate().plusDays(1))) {
+                counters.forEach((api, counter) -> {
+                    Observed prim = observed.get(api);
+                    int used = prim == null ? counter.day().get() : prim.used();
+                    if (used > 0) {
+                        dayBefore.put(api, used);
+                    }
+                });
+            }
+        }
         hour = now;
         counters.values().forEach(counter -> {
             counter.guestHour().set(0);
@@ -274,6 +347,7 @@ public class ApiQuota {
                 counter.guestDay().set(0);
             }
         });
+        features.values().forEach(counter -> counter.guestHour().set(0));
         if (newDay) {
             features.values().forEach(counter -> {
                 counter.day().set(0);

@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Imports the GTFS as soon as IDFM publishes a new version: the dataset's date is checked every 15 minutes (IDFM
@@ -35,6 +36,9 @@ public class GtfsUpdateWatcher {
 
     private final TaskJournal tasks;
 
+    /** Held by the check going on: the next one may come while it imports */
+    private final ReentrantLock checking = new ReentrantLock();
+
     public GtfsUpdateWatcher(GtfsImportService gtfsImportService, GtfsImportRepository gtfsImportRepository, TaskJournal tasks) {
         this.tasks = tasks;
         this.gtfsImportService = gtfsImportService;
@@ -50,9 +54,20 @@ public class GtfsUpdateWatcher {
         }
     }
 
-    @Scheduled(initialDelay = 2, fixedDelay = 15, timeUnit = TimeUnit.MINUTES)
+    /**
+     * At a fixed rate, which gives each run a thread of its own: with virtual threads, Spring runs every
+     * {@code fixedDelay} task on a single one, which an import would hold for minutes
+     */
+    @Scheduled(initialDelay = 2, fixedRate = 15, timeUnit = TimeUnit.MINUTES)
     public void importNewVersion() {
-        tasks.run("gtfs-watch", this::checkPublishedVersion);
+        if (!checking.tryLock()) {
+            return;
+        }
+        try {
+            tasks.run("gtfs-watch", this::checkPublishedVersion);
+        } finally {
+            checking.unlock();
+        }
     }
 
     private void checkPublishedVersion() {

@@ -12,6 +12,7 @@ import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.StopAreaSummary;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.exceptions.NavitiaException;
+import com.gdamiens.website.exceptions.PrimUnavailableException;
 import com.gdamiens.website.model.IDFMRoute;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
@@ -24,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.security.concurrent.DelegatingSecurityContextExecutorService;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -172,10 +174,7 @@ public class JourneyService {
             if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
                 return Optional.empty();
             }
-            if (e.getStatusCode().is4xxClientError()) {
-                throw new CustomException("Walking path request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
-            }
-            throw new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+            throw failure(e, "Walking path");
         }
         JsonNode journey = response.path("journeys").path(0);
         return journey.isMissingNode() ? Optional.empty() : Optional.of(NavitiaJourneys.toJourney(journey, networkService.getLines()));
@@ -205,6 +204,22 @@ public class JourneyService {
         return Math.round(degrees / GRID) * GRID;
     }
 
+    /**
+     * What the caller is told of Navitia's error. A key or a quota refused by PRIM (401, 403, 429) is no fault of the
+     * place asked for: 503 as when PRIM is down, any other 4xx a place Navitia doesn't know.
+     */
+    private static CustomException failure(NavitiaException e, String request) {
+        HttpStatusCode status = e.getStatusCode();
+        if (status.value() == 401 || status.value() == 403 || status.value() == 429) {
+            LOGGER.warn("Navitia refused a request: {}", status);
+            return new PrimUnavailableException("Navitia answered " + status);
+        }
+        if (status.is4xxClientError()) {
+            return new CustomException(request + " request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
+        }
+        return new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+    }
+
     private JourneyPlan compute(JourneyQuery query) {
         // Navitia has no Vélib stations in Île-de-France: that option is built here, alongside
         CompletableFuture<Optional<JourneyOption>> bikeShare = query.bikeShare()
@@ -226,10 +241,7 @@ public class JourneyService {
             if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
                 return new JourneyPlan(List.of(), null, null);
             }
-            if (e.getStatusCode().is4xxClientError()) {
-                throw new CustomException("Journey request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
-            }
-            throw new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+            throw failure(e, "Journey");
         }
 
         Map<String, LineSummary> lines = networkService.getLines();
@@ -284,7 +296,7 @@ public class JourneyService {
         double walkingSpeed = chosenSpeed == null ? 1.12 : chosenSpeed;
         JourneyPoint origin = place(query.from(), from);
         JourneyPoint destination = place(query.to(), to);
-        RidePath ridePath = rideCache.get(take.id() + "|" + leave.id(), key -> ridePath(take, leave));
+        RidePath ridePath = ridePath(take, leave);
         int rideDuration = Math.max(60, (int) Math.round(ridePath.length() / BIKE_SPEED));
         List<JourneySection> parts = List.of(
             walk(origin, stationPoint(take), walkingSpeed),
@@ -322,21 +334,42 @@ public class JourneyService {
     private record RidePath(int length, List<double[]> shape) {
     }
 
-    /** Navitia's walking path between the stations (bike routing is missing from PRIM), else the straight line */
+    /**
+     * Navitia's walking path between the stations (bike routing is missing from PRIM), kept a day, else the straight
+     * line: kept too when Navitia has no path, never when it failed (down, or the guests' share of its quota used up)
+     */
     private RidePath ridePath(BikeStation take, BikeStation leave) {
         try {
-            JsonNode journey = navitiaClient.planWalkingPath(take.lon() + ";" + take.lat(), leave.lon() + ";" + leave.lat(), null, null)
-                .path("journeys").path(0);
-            List<JourneySection> sections = journey.isMissingNode() ? List.of() : NavitiaJourneys.toJourney(journey, Map.of()).sections();
-            if (!sections.isEmpty()) {
-                List<double[]> shape = sections.stream().flatMap(section -> section.shape().stream()).toList();
-                int length = sections.stream().mapToInt(section -> Optional.ofNullable(section.length())
-                    .orElse((int) Math.round(section.duration() * 1.1))).sum();
-                return new RidePath(length, shape);
-            }
+            return rideCache.get(take.id() + "|" + leave.id(), key -> walkingPath(take, leave).orElseGet(() -> straightLine(take, leave)));
         } catch (RuntimeException e) {
             LOGGER.warn("Vélib ride path unavailable: {}", e.getMessage());
+            return straightLine(take, leave);
         }
+    }
+
+    /** Navitia's walking path between the stations, empty when it has none */
+    private Optional<RidePath> walkingPath(BikeStation take, BikeStation leave) {
+        JsonNode response;
+        try {
+            response = navitiaClient.planWalkingPath(take.lon() + ";" + take.lat(), leave.lon() + ";" + leave.lat(), null, null);
+        } catch (NavitiaException e) {
+            if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
+                return Optional.empty();
+            }
+            throw e;
+        }
+        JsonNode journey = response.path("journeys").path(0);
+        List<JourneySection> sections = journey.isMissingNode() ? List.of() : NavitiaJourneys.toJourney(journey, Map.of()).sections();
+        if (sections.isEmpty()) {
+            return Optional.empty();
+        }
+        List<double[]> shape = sections.stream().flatMap(section -> section.shape().stream()).toList();
+        int length = sections.stream().mapToInt(section -> Optional.ofNullable(section.length())
+            .orElse((int) Math.round(section.duration() * 1.1))).sum();
+        return Optional.of(new RidePath(length, shape));
+    }
+
+    private static RidePath straightLine(BikeStation take, BikeStation leave) {
         return new RidePath(walkingLength(take.lat(), take.lon(), leave.lat(), leave.lon()),
             List.of(new double[]{take.lon(), take.lat()}, new double[]{leave.lon(), leave.lat()}));
     }
@@ -386,7 +419,7 @@ public class JourneyService {
                 String key = shapeKey(section);
                 if (key != null && !lookups.containsKey(key)) {
                     lookups.put(key, CompletableFuture
-                        .supplyAsync(() -> shapeCache.get(key, k -> findGtfsShape(section)), shapeExecutor)
+                        .supplyAsync(() -> shapeCache.get(key, k -> JourneyLookups.inTurn(() -> findGtfsShape(section))), shapeExecutor)
                         .whenComplete((shape, error) -> {
                             if (error != null) {
                                 LOGGER.warn("GTFS path lookup failed for {}: {}", key, error.getMessage());

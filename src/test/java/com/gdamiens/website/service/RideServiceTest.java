@@ -4,8 +4,11 @@ import com.gdamiens.website.controller.object.v2.Departure;
 import com.gdamiens.website.controller.object.v2.LineBranch;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LineDirection;
+import com.gdamiens.website.controller.object.v2.RideSpan;
 import com.gdamiens.website.controller.object.v2.StopRef;
+import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.repository.NetworkRepository.ScheduledRideRow;
+import com.gdamiens.website.utils.ParisTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -14,8 +17,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 class RideServiceTest {
 
@@ -73,6 +83,61 @@ class RideServiceTest {
         // No ride known: no quay left out
         assertThat(RideService.otherQuays(List.of(), maillard)).isEmpty();
         assertThat(RideService.otherQuays(List.of(row("IDFM:12273", true)), maillard)).isEmpty();
+    }
+
+    @Test
+    void endsTheNightWithTheTrainsOfTheNextDaysCalendar() {
+        // The L from Bécon to Saint-Lazare: each GTFS day starts with the night before's last trains (0:20, 0:49)
+        NetworkRepository repository = mock(NetworkRepository.class);
+        LocalDate day = LocalDate.of(2026, 12, 4);
+        for (LocalDate gtfsDay = day.minusDays(1); gtfsDay.isBefore(day.plusDays(3)); gtfsDay = gtfsDay.plusDays(1)) {
+            List<ScheduledRideRow> rows = Stream.concat(Stream.of(20 * 60, 49 * 60), IntStream.iterate(5 * 3600 + 1200, s -> s <= 23 * 3600 + 3000, s -> s + 1800)
+                .boxed()).map(ride(gtfsDay)).toList();
+            when(repository.findRidesOfDay("IDFM:C01740", "IDFM:72124", "IDFM:71370", gtfsDay)).thenReturn(rows);
+        }
+        RideService service = new RideService(null, null, repository);
+
+        for (int now : List.of(22 * 3600, 24 * 3600 + 5 * 60, 24 * 3600 + 25 * 60)) {
+            RideSpan span = service.getSpan("C01740", "IDFM:72124", "IDFM:71370", ParisTime.ofServiceDay(day, now));
+
+            assertThat(span.first().departure()).isEqualTo(ParisTime.ofServiceDay(day, 5 * 3600 + 1200));
+            assertThat(span.last().departure()).isEqualTo(ParisTime.ofServiceDay(day, 24 * 3600 + 49 * 60));
+            assertThat(span.next().departure()).isEqualTo(ParisTime.ofServiceDay(day.plusDays(1), 5 * 3600 + 1200));
+        }
+        // Two GTFS days read, once each: the evening's and the next one
+        verify(repository).findRidesOfDay("IDFM:C01740", "IDFM:72124", "IDFM:71370", day);
+        verify(repository).findRidesOfDay("IDFM:C01740", "IDFM:72124", "IDFM:71370", day.plusDays(1));
+        verifyNoMoreInteractions(repository);
+    }
+
+    @Test
+    void tellsTheLastMetroPastMidnightOfItsDaysCalendar() {
+        // The metro: 5:30 to 24:45 on the day's own calendar, no service on Sunday then
+        NetworkRepository repository = mock(NetworkRepository.class);
+        LocalDate friday = LocalDate.of(2026, 12, 4);
+        for (LocalDate gtfsDay : List.of(friday.minusDays(1), friday, friday.plusDays(1), friday.plusDays(3))) {
+            List<ScheduledRideRow> rows = IntStream.iterate(5 * 3600 + 1800, s -> s <= 24 * 3600 + 2700, s -> s + 900).boxed().map(ride(gtfsDay)).toList();
+            when(repository.findRidesOfDay("IDFM:C01371", "IDFM:71264", "IDFM:71673", gtfsDay)).thenReturn(rows);
+        }
+        RideService service = new RideService(null, null, repository);
+
+        RideSpan night = service.getSpan("C01371", "IDFM:71264", "IDFM:71673", ParisTime.ofServiceDay(friday, 24 * 3600 + 600));
+        assertThat(night.last().departure()).isEqualTo(ParisTime.ofServiceDay(friday, 24 * 3600 + 2700));
+        assertThat(night.next().departure()).isEqualTo(ParisTime.ofServiceDay(friday.plusDays(1), 5 * 3600 + 1800));
+        // Saturday night, the first metro is Monday's
+        RideSpan saturday = service.getSpan("C01371", "IDFM:71264", "IDFM:71673", ParisTime.ofServiceDay(friday.plusDays(1), 23 * 3600));
+        assertThat(saturday.last().departure()).isEqualTo(ParisTime.ofServiceDay(friday.plusDays(1), 24 * 3600 + 2700));
+        assertThat(saturday.next().departure()).isEqualTo(ParisTime.ofServiceDay(friday.plusDays(3), 5 * 3600 + 1800));
+        // On Sunday too
+        RideSpan sunday = service.getSpan("C01371", "IDFM:71264", "IDFM:71673", ParisTime.ofServiceDay(friday.plusDays(2), 12 * 3600));
+        assertThat(sunday.first().departure()).isEqualTo(ParisTime.ofServiceDay(friday.plusDays(3), 5 * 3600 + 1800));
+        // Nowhere the line goes
+        assertThat(service.getSpan("C01371", "IDFM:71264", "IDFM:1", Instant.parse("2026-12-04T12:00:00Z"))).isEqualTo(new RideSpan(null, null, null));
+    }
+
+    /** A 10 min ride of the GTFS day [day] leaving at each of its seconds */
+    private static Function<Integer, ScheduledRideRow> ride(LocalDate day) {
+        return seconds -> new ScheduledRideRow("Terminus", null, "Terminus", day, seconds, seconds + 600, "IDFM:1", false, List.of());
     }
 
     private static ScheduledRideRow row(String quayId, boolean detour) {

@@ -46,6 +46,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -171,6 +172,12 @@ public class VehicleService {
     /** Scheduled trips of a line over a service day, for the lines with real vehicle journeys */
     private final TtlCache<ScheduleKey, Schedule> schedules = new TtlCache<>(Duration.ofHours(6), 100);
 
+    /** A line's load recalls the one before it up to this old: a little over the slowest pace a line is asked at */
+    private static final Duration RECALLED = VehiclePacing.LONGEST.plusMinutes(1);
+
+    /** What is kept of a line from a load to the next is forgotten this long after: with every line, it adds up */
+    private static final Duration FORGOTTEN = Duration.ofMinutes(10);
+
     /** Vehicles of each line's last load, to keep the ones missing for a while and their ids */
     private final Map<String, Previous> previous = new ConcurrentHashMap<>();
 
@@ -183,7 +190,11 @@ public class VehicleService {
     private final Map<String, String> zoneStopAreas = new ConcurrentHashMap<>();
 
     /** Journeys of each line's own estimated-timetable, as last loaded for its vehicles (not the network snapshot's) */
-    private final Map<String, PrimAnswer<List<EstimatedVehicleJourney>>> lastLineJourneys = new ConcurrentHashMap<>();
+    private final Map<String, LineAnswer> lastLineJourneys = new ConcurrentHashMap<>();
+
+    /** @param at when it was received */
+    private record LineAnswer(Instant at, PrimAnswer<List<EstimatedVehicleJourney>> answer) {
+    }
 
     /** Journeys of each line's last load that have been seen with several calls (see {@link #withoutTerminusSlots}) */
     private final Map<String, Seen> withCalls = new ConcurrentHashMap<>();
@@ -195,7 +206,7 @@ public class VehicleService {
      * As long as {@link VehiclePacing} says at each call: until PRIM has a new answer for the line (31 s), longer as the
      * day's estimated-timetable quota goes
      */
-    private final TtlCache<String, List<Vehicle>> cache = new TtlCache<>(VehiclePacing.LONGEST, 500);
+    private final TtlCache<String, List<Vehicle>> cache;
 
     /** Vehicles placed from a network snapshot: once per line and snapshot */
     private final TtlCache<NetworkKey, List<Vehicle>> networkCache = new TtlCache<>(Duration.ofMinutes(3), 1000);
@@ -216,8 +227,12 @@ public class VehicleService {
 
     private final NetworkVehicleFeed networkFeed;
 
+    private final Clock clock;
+
     public VehicleService(PrimRealtimeClient primRealtimeClient, NetworkService networkService, NetworkRepository networkRepository,
-                          TrafficService trafficService, VehiclePacing pacing, NetworkVehicleFeed networkFeed) {
+                          TrafficService trafficService, VehiclePacing pacing, NetworkVehicleFeed networkFeed, Clock clock) {
+        this.clock = clock;
+        this.cache = new TtlCache<>(VehiclePacing.LONGEST, 500, clock);
         this.pacing = pacing;
         this.networkFeed = networkFeed;
         this.primRealtimeClient = primRealtimeClient;
@@ -253,6 +268,11 @@ public class VehicleService {
         }
     }
 
+    /** The lines something is kept of from a load to the next */
+    Set<String> linesKept() {
+        return Stream.of(previous, withCalls, lastLineJourneys).flatMap(kept -> kept.keySet().stream()).collect(Collectors.toSet());
+    }
+
     /**
      * How long the vehicles {@link #getVehicles} just gave for a line are the latest, for the apps to ask again then;
      * empty when none were loaded
@@ -277,7 +297,23 @@ public class VehicleService {
             ? ApiQuota.asServer(() -> primRealtimeClient.getEstimatedVehicleJourneys(lineId))
             : primRealtimeClient.getEstimatedVehicleJourneys(lineId);
         // PRIM's servers don't all have the same answer: an older one would take the vehicles back where they were
-        return lastLineJourneys.merge(lineId, answer, (before, next) -> next.olderThan(before) ? before : next).value();
+        return lastLineJourneys.merge(lineId, new LineAnswer(clock.instant(), answer),
+            (before, next) -> next.answer().olderThan(before.answer()) ? before : next).answer().value();
+    }
+
+    /** The line's last answer, unless PRIM has given none for longer than its vehicles are ever kept */
+    private Optional<PrimAnswer<List<EstimatedVehicleJourney>>> lastAnswer(String lineId) {
+        return Optional.ofNullable(lastLineJourneys.get(lineId))
+            .filter(last -> !last.at().isBefore(clock.instant().minus(VehiclePacing.LONGEST)))
+            .map(LineAnswer::answer);
+    }
+
+    /** Frees what is kept of the lines nobody has asked for a while */
+    private void forget(Instant now) {
+        Instant since = now.minus(FORGOTTEN);
+        previous.values().removeIf(last -> last.at().isBefore(since));
+        withCalls.values().removeIf(last -> last.at().isBefore(since));
+        lastLineJourneys.values().removeIf(last -> last.at().isBefore(since));
     }
 
     /**
@@ -295,12 +331,12 @@ public class VehicleService {
         }
         List<Vehicle> vehicles = getVehicles(lineId);
         List<EstimatedVehicleJourney> journeys = withoutCopies(networkFeed.line(lineId).map(NetworkVehicleFeed.Line::journeys)
-            .orElseGet(() -> Optional.ofNullable(lastLineJourneys.get(lineId)).map(PrimAnswer::value).orElse(List.of())));
+            .orElseGet(() -> lastAnswer(lineId).map(PrimAnswer::value).orElse(List.of())));
         if (journeys.isEmpty()) {
             return Optional.empty();
         }
         Map<String, String> stopAreas = stopAreas(journeys);
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Vehicle asked = vehicleId == null ? null : vehicles.stream().filter(v -> v.id().equals(vehicleId)).findFirst().orElse(null);
         EstimatedVehicleJourney journey = null;
         if (vehicleId != null) {
@@ -404,11 +440,11 @@ public class VehicleService {
         Map<String, String> names = new HashMap<>();
         detail.get().directions().forEach(direction -> direction.branches()
             .forEach(branch -> branch.stops().forEach(stop -> names.putIfAbsent(stop.id(), stop.name()))));
-        Map<String, Duration> rides = rides(lineId, Instant.now());
+        Map<String, Duration> rides = rides(lineId, clock.instant());
         Set<String> closed = trafficService.getClosedStops(lineId);
         Map<String, String> destinations = DestinationNames.of(detail.get());
         Previous last = previous.get(lineId);
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         return vehicles.stream()
             // Where they are now, not when the line was last loaded: the apps move them along from there
             .map(vehicle -> last == null ? vehicle : vehicle.withProgress(progressAt(vehicle, last.at(), now)))
@@ -566,7 +602,7 @@ public class VehicleService {
             return departedCache.get(new DepartedKey(lineId, stopAreaId, line.at()), key -> departed(line.journeys(), stopAreaId));
         }
         getVehicles(lineId);
-        PrimAnswer<List<EstimatedVehicleJourney>> last = lastLineJourneys.get(lineId);
+        PrimAnswer<List<EstimatedVehicleJourney>> last = lastAnswer(lineId).orElse(null);
         if (last == null) {
             return List.of();
         }
@@ -577,7 +613,7 @@ public class VehicleService {
     private List<DepartedRide> departed(List<EstimatedVehicleJourney> raw, String stopAreaId) {
         List<EstimatedVehicleJourney> journeys = withoutCopies(raw);
         Map<String, String> stopAreas = stopAreas(journeys);
-        Instant since = Instant.now().minus(DEPARTED_FOR);
+        Instant since = clock.instant().minus(DEPARTED_FOR);
         List<DepartedRide> departed = new ArrayList<>();
         for (EstimatedVehicleJourney journey : journeys) {
             String number = Stream.concat(
@@ -686,6 +722,9 @@ public class VehicleService {
         if (detail.isEmpty()) {
             return List.of();
         }
+        forget(clock.instant());
+        // Until PRIM has answered: a failure is tried again as soon as usual
+        pacing.silent(lineId, false);
         List<EstimatedVehicleJourney> journeys;
         try {
             journeys = withoutCopies(journeysSource.get());
@@ -699,11 +738,15 @@ public class VehicleService {
             // No real time for this line
             log.info("No vehicles for line {}: {}", lineId, e.getMessage());
             return List.of();
+        } catch (RuntimeException e) {
+            // Refused (4xx) or unreadable
+            log.warn("No vehicles for line {}: {}", lineId, e.getMessage());
+            return List.of();
         }
 
         Map<String, String> quayStopAreas = stopAreas(journeys);
 
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         List<Run> runs = journeys.stream().map(journey -> toRun(journey, quayStopAreas, now)).filter(run -> !run.calls().isEmpty()).toList();
 
         // Without the odd call of another train, to tell vehicle journeys from journeys mixing vehicles
@@ -727,6 +770,8 @@ public class VehicleService {
             ? fromStops(detail.get(), runs, rides(lineId, now), closed, now)
             : fromJourneys(detail.get(), journeysOnly, schedules(lineId, now), closed, now);
         vehicles = withPrevious(lineId, vehicles, perStop, now);
+        // Not at the first answer missing the vehicles there were
+        pacing.silent(lineId, journeys.isEmpty() && vehicles.isEmpty());
         log.info("{} vehicles on line {} ({} journeys from the {} feed, {})", vehicles.size(), lineId, journeys.size(), source,
             perStop ? "passages per stop" : "vehicle journeys, %d stray calls and %d terminus slots left out".formatted(
                 callCount(runs) - callCount(straight), straight.size() - journeysOnly.size()));
@@ -754,7 +799,7 @@ public class VehicleService {
      */
     private List<Vehicle> withPrevious(String lineId, List<Vehicle> loaded, boolean perStop, Instant now) {
         Previous before = previous.get(lineId);
-        List<Kept> candidates = before == null || before.at().isBefore(now.minus(Duration.ofMinutes(5))) ? List.of() : before.vehicles();
+        List<Kept> candidates = before == null || before.at().isBefore(now.minus(RECALLED)) ? List.of() : before.vehicles();
         Set<Kept> found = new HashSet<>();
         Map<Integer, Kept> same = new HashMap<>();
         for (int v = 0; v < loaded.size(); v++) {
@@ -1005,7 +1050,7 @@ public class VehicleService {
      */
     private List<Run> withoutTerminusSlots(String lineId, List<Run> runs, LineDetail detail, Instant now) {
         Seen before = withCalls.get(lineId);
-        Set<String> known = before == null || before.at().isBefore(now.minus(Duration.ofMinutes(5))) ? Set.of() : before.ids();
+        Set<String> known = before == null || before.at().isBefore(now.minus(RECALLED)) ? Set.of() : before.ids();
         Set<String> seen = new HashSet<>();
         Map<String, Integer> slots = new HashMap<>();
         Set<Run> maybeSlots = new HashSet<>();

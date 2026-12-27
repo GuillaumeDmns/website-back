@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -57,7 +58,7 @@ class VehiclePacingTest {
         properties.getVehicles().setQuotaShare(0.2);
         VehiclePacing development = new VehiclePacing(quota, clock, properties);
         // The production's requests, on the same key: not this server's
-        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, 1_500, 700);
+        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, quota.day(), 1_500, 700);
         assertThat(development.interval("C01371")).isEqualTo(Duration.ofSeconds(31));
 
         // 270 a day, 116 of them by 08:00: a page left open then costs one every 5 min
@@ -100,6 +101,20 @@ class VehiclePacingTest {
         clock.advance(Duration.ofMinutes(6));
 
         assertThat(pacing.interval("C01371")).isEqualTo(Duration.ofSeconds(75));
+    }
+
+    @Test
+    void aNewDayStartsAfreshWhatTheDayBeforeUsed() {
+        used(1_300);
+        LocalDate asked = quota.day();
+        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, asked, 1_500, 200);
+
+        // 0:05 in Paris: the last answer of the day before, then one of PRIM still counting it
+        clock.set(Instant.parse("2026-10-10T22:05:00Z"));
+        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, asked, 1_500, 199);
+        quota.observe(ApiQuota.Api.ESTIMATED_TIMETABLE, quota.day(), 1_500, 198);
+
+        assertThat(pacing.interval("C01371")).isEqualTo(Duration.ofSeconds(31));
     }
 
     @Test

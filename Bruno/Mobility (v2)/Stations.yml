@@ -10,7 +10,7 @@ http:
 
 docs:
   content: |-
-    Toutes les gares du réseau : les zones d'arrêt desservies par une ligne de métro, RER, train, tram ou téléphérique, chacune avec ces lignes seulement (pas ses bus). La carte de l'app les montre de loin, avant les arrêts de la partie affichée (`/api/v2/stops`). Lues une fois dans le GTFS, comme les tracés.
+    Toutes les gares du réseau : les zones d'arrêt desservies par une ligne de métro, RER, train, tram ou téléphérique, chacune avec ces lignes seulement (pas ses bus). La carte de l'app les montre de loin, avant les arrêts de la partie affichée (`/api/v2/stops`). Lues une fois dans le GTFS, comme les tracés. Réponse avec un `ETag` : renvoyé dans `If-None-Match`, il donne un 304 sans corps tant que rien n'a changé.
   type: text/markdown
 
 settings:

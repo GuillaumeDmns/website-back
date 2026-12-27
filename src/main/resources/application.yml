@@ -11,6 +11,11 @@ spring:
     password: root
     url: jdbc:postgresql://localhost:5432/guillaumedamiens
     driver-class-name: org.postgresql.Driver
+    hikari:
+      # The requests, a GTFS import's one and the journeys' lookups (JourneyLookups, 4 at once) share them. A request
+      # without a connection after 5 s fails rather than keeping its caller waiting for 30
+      maximum-pool-size: 10
+      connection-timeout: 5000
   jpa:
     hibernate:
       ddl-auto: validate

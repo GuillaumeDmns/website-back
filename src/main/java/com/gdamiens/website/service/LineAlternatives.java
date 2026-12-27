@@ -46,7 +46,7 @@ import java.util.stream.Stream;
  * <p>
  * The lines serving both stop areas in that order are cached per planned line and pair of stop areas until the next GTFS
  * import, the scheduled rides per line, pair and service day ({@link RideService#scheduledDay}). Lookups run in
- * parallel within {@link #BUDGET}: what is not ready is left out of this answer and cached for the next requests.
+ * parallel (a few at once, {@link JourneyLookups}) within {@link #BUDGET}: what is not ready is left out of this answer and cached for the next requests.
  */
 @Service
 public class LineAlternatives {
@@ -165,14 +165,15 @@ public class LineAlternatives {
 
     /** Other lines doing [planned]'s ride, in the lines' order */
     private List<LineSummary> alternatives(LineSummary line, Planned planned) {
-        List<LineSummary> lines = candidates.get(planned.ride(), ride -> candidates(line, ride));
+        List<LineSummary> lines = candidates.get(planned.ride(), ride -> JourneyLookups.inTurn(() -> candidates(line, ride)));
         if (lines.isEmpty()) {
             return List.of();
         }
         // Each line's scheduled rides in parallel: a service day not read yet takes a few hundred ms
         Map<String, CompletableFuture<List<ScheduledRide>>> rides = new HashMap<>();
         Stream.concat(Stream.of(line), lines.stream()).forEach(other -> rides.put(other.id(), CompletableFuture.supplyAsync(
-            () -> scheduledRides(new Ride(other.id(), planned.ride().fromId(), planned.ride().toId()), planned.departure()), executor)));
+            () -> JourneyLookups.inTurn(() -> scheduledRides(new Ride(other.id(), planned.ride().fromId(), planned.ride().toId()), planned.departure())),
+            executor)));
         Duration usual = usualRide(rides.get(line.id()).join(), planned.departure())
             .orElse(Duration.ofSeconds(planned.duration()));
         return lines.stream()
@@ -195,10 +196,14 @@ public class LineAlternatives {
             .toList();
     }
 
-    /** The scheduled rides of the service days running around [departure] */
+    /**
+     * The scheduled rides of the GTFS days that may have some around [departure]: at night, a train leaving at 0:20 is on
+     * the day before (24:20) or on its own
+     */
     private List<ScheduledRide> scheduledRides(Ride ride, Instant departure) {
         List<ScheduledRide> rides = new ArrayList<>();
-        Stream.of(departure.minus(AROUND), departure.plus(AROUND)).map(ParisTime::serviceDayAt).distinct()
+        Stream.of(departure.minus(AROUND), departure.plus(AROUND))
+            .flatMap(time -> Stream.of(ParisTime.serviceDayAt(time), LocalDate.ofInstant(time, ParisTime.ZONE))).distinct()
             .forEach((LocalDate day) -> rides.addAll(rideService.scheduledDay(ride.lineId(), ride.fromId(), ride.toId(), day)));
         return rides;
     }

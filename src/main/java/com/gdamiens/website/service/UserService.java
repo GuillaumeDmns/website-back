@@ -158,7 +158,8 @@ public class UserService {
      */
     @Transactional
     public Optional<JwtDTO> refresh(String refreshToken) {
-        return refreshTokenService.consume(refreshToken).map(this::withoutFormerAdminRole).map(this::createTokens);
+        return refreshTokenService.rotate(refreshToken)
+            .map(rotated -> createTokens(withoutFormerAdminRole(rotated.user()), rotated.refreshToken()));
     }
 
     /**
@@ -200,7 +201,11 @@ public class UserService {
     }
 
     private JwtDTO createTokens(User user) {
-        return new JwtDTO(createAccessToken(user), refreshTokenService.issue(user), tokenValidityMs / 1000);
+        return createTokens(user, refreshTokenService.issue(user));
+    }
+
+    private JwtDTO createTokens(User user, String refreshToken) {
+        return new JwtDTO(createAccessToken(user), refreshToken, tokenValidityMs / 1000);
     }
 
     private String createAccessToken(User user) {
