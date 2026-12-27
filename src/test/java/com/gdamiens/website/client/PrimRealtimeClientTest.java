@@ -1,5 +1,6 @@
 package com.gdamiens.website.client;
 
+import com.gdamiens.website.client.siri.EstimatedTimetableDelivery;
 import com.gdamiens.website.client.siri.EstimatedVehicleJourney;
 import com.gdamiens.website.client.siri.IDFMResponse;
 import com.gdamiens.website.support.SiriJson;
@@ -53,6 +54,20 @@ class PrimRealtimeClientTest {
 
         assertThat(journeys.madeAt()).isNull();
         assertThat(journeys.recordedAt()).isNull();
+    }
+
+    @Test
+    void aLineAnsweredWithoutJourneyHasNone() {
+        assertThat(lineJourneys("{\"Status\":\"true\",\"EstimatedJourneyVersionFrame\":[{\"EstimatedVehicleJourney\":[]}]}")).isEmpty();
+        assertThat(lineJourneys("{\"Status\":\"true\",\"EstimatedJourneyVersionFrame\":[{}]}")).isEmpty();
+        assertThat(lineJourneys("{\"Status\":\"true\",\"EstimatedJourneyVersionFrame\":[]}")).isEmpty();
+        assertThat(lineJourneys("{\"ResponseTimestamp\":\"2026-12-12T02:51:24.068Z\"}")).isEmpty();
+        // PRIM says it failed: not a line without journey
+        assertThat(lineJourneys("{\"Status\":\"false\"}")).isNull();
+    }
+
+    private static List<EstimatedVehicleJourney> lineJourneys(String delivery) {
+        return PrimRealtimeClient.journeys(PrimRealtimeClient.SIRI_JSON.readValue(delivery, EstimatedTimetableDelivery.class));
     }
 
     @Test
