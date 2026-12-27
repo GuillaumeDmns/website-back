@@ -85,7 +85,8 @@ public class TtlCache<K, V> {
             V loaded = loader.apply(key);
             entry.renewedAt = nanoTime.getAsLong() + goodFor.apply(loaded).toNanos();
             entry.value.complete(loaded);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
+            // An Error too: left without an answer, the entry would never expire and its callers wait for ever
             entries.remove(key, entry);
             entry.value.completeExceptionally(e);
             throw e;
@@ -108,6 +109,9 @@ public class TtlCache<K, V> {
             entries.remove(key, entry);
             if (e.getCause() instanceof RuntimeException runtimeException) {
                 throw runtimeException;
+            }
+            if (e.getCause() instanceof Error error) {
+                throw error;
             }
             throw e;
         }
