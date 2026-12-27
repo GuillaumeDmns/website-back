@@ -19,7 +19,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Limits {@code /api/**} requests per minute: per IP on the auth endpoints (brute force on tokens), per account or guest device
+ * Limits {@code /api/**} requests per minute: per IP ({@link ClientAddress}) on the auth endpoints (brute force on tokens), per account or guest device
  * once authenticated, per IP otherwise. Runs after the JWT authentication so the caller is known. Answers 429 with
  * {@code Retry-After}.
  */
@@ -57,7 +57,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 
         if (AUTH_PATHS.contains(request.getRequestURI())) {
-            key = "auth:" + request.getRemoteAddr();
+            key = "auth:" + ClientAddress.of(request);
             auth = true;
             perMinute = limits.getAuthPerMinute();
         } else if (Role.isGuest(authentication)) {
@@ -69,7 +69,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             key = "user:" + authentication.getName();
             perMinute = limits.getUserPerMinute();
         } else {
-            key = "ip:" + request.getRemoteAddr();
+            key = "ip:" + ClientAddress.of(request);
             perMinute = limits.getAnonymousPerMinute();
         }
 

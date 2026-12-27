@@ -88,4 +88,15 @@ class AuthIT extends IntegrationTest {
         // Another address is not limited
         assertThat(api.post("/api/auth/api-token", Map.of("token", "gdpat_wrong")).status()).isEqualTo(401);
     }
+
+    @Test
+    void theIpv6AddressesOfASubscriberShareTheirLimit() {
+        for (int i = 0; i < 10; i++) {
+            assertThat(api.from("2001:db8:7:1::" + (i + 1)).post("/api/auth/api-token", Map.of("token", "gdpat_wrong")).status()).isEqualTo(401);
+        }
+
+        assertThat(api.from("2001:db8:7:1::ff").post("/api/auth/api-token", Map.of("token", "gdpat_wrong")).status()).isEqualTo(429);
+        // The next subscriber is not limited
+        assertThat(api.from("2001:db8:7:2::1").post("/api/auth/api-token", Map.of("token", "gdpat_wrong")).status()).isEqualTo(401);
+    }
 }
