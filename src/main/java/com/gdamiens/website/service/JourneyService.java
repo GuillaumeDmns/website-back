@@ -12,6 +12,7 @@ import com.gdamiens.website.controller.object.v2.LineSummary;
 import com.gdamiens.website.controller.object.v2.StopAreaSummary;
 import com.gdamiens.website.exceptions.CustomException;
 import com.gdamiens.website.exceptions.NavitiaException;
+import com.gdamiens.website.exceptions.PrimUnavailableException;
 import com.gdamiens.website.model.IDFMRoute;
 import com.gdamiens.website.model.TransportMode;
 import com.gdamiens.website.repository.NetworkRepository;
@@ -24,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.security.concurrent.DelegatingSecurityContextExecutorService;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -172,10 +174,7 @@ public class JourneyService {
             if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
                 return Optional.empty();
             }
-            if (e.getStatusCode().is4xxClientError()) {
-                throw new CustomException("Walking path request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
-            }
-            throw new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+            throw failure(e, "Walking path");
         }
         JsonNode journey = response.path("journeys").path(0);
         return journey.isMissingNode() ? Optional.empty() : Optional.of(NavitiaJourneys.toJourney(journey, networkService.getLines()));
@@ -205,6 +204,22 @@ public class JourneyService {
         return Math.round(degrees / GRID) * GRID;
     }
 
+    /**
+     * What the caller is told of Navitia's error. A key or a quota refused by PRIM (401, 403, 429) is no fault of the
+     * place asked for: 503 as when PRIM is down, any other 4xx a place Navitia doesn't know.
+     */
+    private static CustomException failure(NavitiaException e, String request) {
+        HttpStatusCode status = e.getStatusCode();
+        if (status.value() == 401 || status.value() == 403 || status.value() == 429) {
+            LOGGER.warn("Navitia refused a request: {}", status);
+            return new PrimUnavailableException("Navitia answered " + status);
+        }
+        if (status.is4xxClientError()) {
+            return new CustomException(request + " request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
+        }
+        return new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+    }
+
     private JourneyPlan compute(JourneyQuery query) {
         // Navitia has no Vélib stations in Île-de-France: that option is built here, alongside
         CompletableFuture<Optional<JourneyOption>> bikeShare = query.bikeShare()
@@ -226,10 +241,7 @@ public class JourneyService {
             if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
                 return new JourneyPlan(List.of(), null, null);
             }
-            if (e.getStatusCode().is4xxClientError()) {
-                throw new CustomException("Journey request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
-            }
-            throw new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+            throw failure(e, "Journey");
         }
 
         Map<String, LineSummary> lines = networkService.getLines();
