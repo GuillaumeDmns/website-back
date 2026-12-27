@@ -59,6 +59,45 @@ class UsageBudgetsTest {
     }
 
     @Test
+    void aSearchGivenBackDoesNotCount() {
+        // Given back to every budget: the device's 3 a day and its address' 4, an account's 5 an hour
+        Authentication guest = guest("guest:1");
+        Authentication user = new TestingAuthenticationToken("ada", null, Role.ROLE_USER.name());
+        for (int i = 0; i < 20; i++) {
+            budgets.consumeJourney(guest, "203.0.113.1").giveBack();
+            budgets.consumeJourney(user, "203.0.113.1").giveBack();
+        }
+
+        for (int i = 0; i < 3; i++) {
+            budgets.consumeJourney(guest, "203.0.113.1");
+        }
+        assertThatThrownBy(() -> budgets.consumeJourney(guest, "203.0.113.1")).isInstanceOf(CustomException.class);
+        budgets.consumeJourney(guest("guest:2"), "203.0.113.1");
+        assertThatThrownBy(() -> budgets.consumeJourney(guest("guest:2"), "203.0.113.1")).isInstanceOf(CustomException.class);
+        for (int i = 0; i < 5; i++) {
+            budgets.consumeJourney(user, "203.0.113.1");
+        }
+        assertThatThrownBy(() -> budgets.consumeJourney(user, "203.0.113.1")).isInstanceOf(CustomException.class);
+    }
+
+    @Test
+    void aSearchRefusedForItsAddressDoesNotCountForItsDevice() {
+        for (int i = 0; i < 4; i++) {
+            budgets.consumeJourney(guest("guest:new-" + i), "203.0.113.7");
+        }
+        Authentication guest = guest("guest:1");
+        for (int i = 0; i < 5; i++) {
+            assertThatThrownBy(() -> budgets.consumeJourney(guest, "203.0.113.7")).isInstanceOf(CustomException.class);
+        }
+
+        // Its three searches are still there elsewhere
+        for (int i = 0; i < 3; i++) {
+            budgets.consumeJourney(guest, "203.0.113.8");
+        }
+        assertThatThrownBy(() -> budgets.consumeJourney(guest, "203.0.113.8")).isInstanceOf(CustomException.class);
+    }
+
+    @Test
     void accountsAreLimitedPerHour() {
         Authentication user = new TestingAuthenticationToken("ada", null, Role.ROLE_USER.name());
         for (int i = 0; i < 5; i++) {
