@@ -43,8 +43,9 @@ import static java.util.Map.entry;
  * Unified search, without Navitia whenever possible (its quota is for the journeys): lines from the GTFS by name, stop
  * areas from the GTFS ({@link StopSearch}), addresses from the IGN Géoplateforme, places from OpenStreetMap through
  * Photon (shops, cafés, cinemas, chains: the IGN only knows public places), the IGN's when Photon fails, and the
- * closest of a kind for a word such as "pharmacie". Navitia {@code places} only answers when both fail or nothing else
- * found anything. Also the address of a position (reverse geocoding, Géoplateforme).
+ * closest of a kind for a word such as "pharmacie". Navitia {@code places} only answers when the Géoplateforme
+ * fails, never when nothing is found: any mistyped text would use up the journeys' quota. Also the address of a position
+ * (reverse geocoding, Géoplateforme).
  */
 @Service
 public class SearchService {
@@ -120,6 +121,9 @@ public class SearchService {
         entry("commissariat", List.of("amenity:police")),
         entry("police", List.of("amenity:police")));
 
+    /** Characters of a text searched, longer than any address: the rest is left out */
+    private static final int MAX_LENGTH = 100;
+
     /** At most this long a search waits for Photon */
     private static final Duration PHOTON_WAIT = Duration.ofMillis(1500);
 
@@ -189,7 +193,7 @@ public class SearchService {
      * @param lat the caller's position (null when unknown): closer stop areas, addresses and places first
      */
     public SearchResult search(String query, int limit, Double lat, Double lon) {
-        String normalized = normalize(query);
+        String normalized = normalize(StringUtils.left(query, MAX_LENGTH));
         if (normalized.isEmpty()) {
             return new SearchResult(List.of(), List.of());
         }
@@ -210,7 +214,7 @@ public class SearchService {
         }
         List<PlaceResult> osmPlaces = tags == null ? places : null;
         List<PlaceResult> others = others(geo, osmPlaces);
-        if (geo == null || stops.isEmpty() && others.isEmpty() && lines.isEmpty()) {
+        if (geo == null) {
             // Navitia's addresses and places instead of the Géoplateforme's, then OpenStreetMap's
             others = Stream.concat(navitiaPlaces(normalized, limit, stops.isEmpty()).stream(),
                 Objects.requireNonNullElse(osmPlaces, List.<PlaceResult>of()).stream()).toList();

@@ -138,13 +138,33 @@ class SearchServiceTest {
     }
 
     @Test
-    void asksNavitiaWhenNothingElseFound() {
+    void leavesTheJourneysQuotaAloneWhenNothingIsFound() {
         when(geoplateformeClient.search(anyString(), any(), any(), anyInt())).thenReturn(Fixtures.json("geoplateforme/empty.json"));
+
+        assertThat(searchService.search("xqzwv", 10, null, null).places()).isEmpty();
+        assertThat(searchService.search("x", 10, null, null).places()).isEmpty();
+
+        verify(navitiaClient, never()).getPlaces(anyString(), any(), any());
+    }
+
+    @Test
+    void asksNavitiaForTheStopsTooWhenNoneIsFoundAndTheGeoplateformeFails() {
+        when(geoplateformeClient.search(anyString(), any(), any(), anyInt())).thenThrow(new IllegalStateException("503"));
         when(navitiaClient.getPlaces(anyString(), any(), any())).thenReturn(Fixtures.json("navitia/places.json"));
 
         searchService.search("chatlet", 10, null, null);
 
         verify(navitiaClient).getPlaces("chatlet", List.of("stop_area", "address", "poi"), 10);
+    }
+
+    @Test
+    void searchesTheStartOfATextTooLong() {
+        searchService.search("Châtelet ".repeat(600), 10, null, null);
+
+        String start = "chatelet ".repeat(11) + "c";
+        verify(stopSearch).search(start, null, null, 10);
+        verify(geoplateformeClient).search(start, null, null, 15);
+        verify(photonClient).search(start, null, null, 15);
     }
 
     @Test
