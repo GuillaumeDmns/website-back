@@ -195,10 +195,14 @@ public class LineAlternatives {
             .toList();
     }
 
-    /** The scheduled rides of the service days running around [departure] */
+    /**
+     * The scheduled rides of the GTFS days that may have some around [departure]: at night, a train leaving at 0:20 is on
+     * the day before (24:20) or on its own
+     */
     private List<ScheduledRide> scheduledRides(Ride ride, Instant departure) {
         List<ScheduledRide> rides = new ArrayList<>();
-        Stream.of(departure.minus(AROUND), departure.plus(AROUND)).map(ParisTime::serviceDayAt).distinct()
+        Stream.of(departure.minus(AROUND), departure.plus(AROUND))
+            .flatMap(time -> Stream.of(ParisTime.serviceDayAt(time), LocalDate.ofInstant(time, ParisTime.ZONE))).distinct()
             .forEach((LocalDate day) -> rides.addAll(rideService.scheduledDay(ride.lineId(), ride.fromId(), ride.toId(), day)));
         return rides;
     }

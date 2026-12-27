@@ -15,12 +15,17 @@ http:
       type: query
       description: "Jour de service (AAAA-MM-JJ), aujourd'hui par défaut"
       disabled: true
+    - name: "serviceDay"
+      value: "true"
+      type: query
+      description: "Le jour de service entier (jusqu'au dernier départ de la nuit), comme les heures de service ; sinon le jour GTFS seul"
+      disabled: true
 
   auth: inherit
 
 docs:
   content: |-
-    Horaires théoriques (GTFS) d'une ligne à un arrêt pour une journée, par direction de la ligne (ici Transilien L à Bécon-les-Bruyères). Les départs après minuit appartiennent au jour de service précédent. Code mission pour le SNCF. Mis en cache 6 h. 404 si l'arrêt ou la ligne est inconnu.
+    Horaires théoriques (GTFS) d'une ligne à un arrêt pour une journée, par direction de la ligne (ici Transilien L à Bécon-les-Bruyères). Par défaut le jour GTFS seul, à partir de minuit (la fin de la nuit d'avant comprise, les départs après minuit du calendrier du lendemain absents) ; avec `serviceDay=true` le jour de service, de son premier départ au dernier de la nuit. Code mission pour le SNCF. Mis en cache 6 h. 404 si l'arrêt ou la ligne est inconnu.
   type: text/markdown
 
 settings:

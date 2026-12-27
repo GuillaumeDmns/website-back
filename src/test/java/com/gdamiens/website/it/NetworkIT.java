@@ -248,6 +248,44 @@ class NetworkIT extends IntegrationTest {
     }
 
     @Test
+    void listsAWholeServiceDayOnRequest() {
+        String url = "/api/v2/stops/" + MiniGtfs.FAUBOURG_DE_L_ARCHE + "/timetable?lineId=" + MiniGtfs.BUS_178 + "&date=";
+
+        // The GTFS day, what the apps already published ask for: from the end of the night before, 0:49 on the next one
+        assertThat(times(user.get(url + "2026-10-12").json())).hasSize(39)
+            .startsWith(Instant.parse("2026-10-11T22:20:00Z"), Instant.parse("2026-10-11T22:49:00Z"), Instant.parse("2026-10-12T04:00:00Z"))
+            .endsWith(Instant.parse("2026-10-12T21:30:00Z"), Instant.parse("2026-10-12T22:20:00Z"));
+
+        // The service day: from 6:00 to 0:49, the 0:20 of both calendars once
+        JsonNode sheet = user.get(url + "2026-10-12&serviceDay=true").json();
+        assertThat(sheet.path("date").asString()).isEqualTo("2026-10-12");
+        assertThat(sheet.path("directions").path(0).path("name").asString()).isEqualTo("Gabriel Péri");
+        assertThat(times(sheet)).hasSize(38)
+            .startsWith(Instant.parse("2026-10-12T04:00:00Z"))
+            .endsWith(Instant.parse("2026-10-12T21:30:00Z"), Instant.parse("2026-10-12T22:20:00Z"), Instant.parse("2026-10-12T22:49:00Z"));
+        assertThat(times(user.get(url + "2026-10-13&serviceDay=true").json())).startsWith(Instant.parse("2026-10-13T04:00:00Z"));
+
+        // As the service hours say it
+        JsonNode hours = user.get("/api/v2/stops/" + MiniGtfs.FAUBOURG_DE_L_ARCHE + "/service-hours?date=2026-10-12").json();
+        assertThat(Instant.parse(hours.path("lines").path(0).path("directions").path(0).path("last").asString()))
+            .isEqualTo(times(sheet).getLast());
+    }
+
+    @Test
+    void keepsANightBusOnOneSheet() {
+        JsonNode sheet = user.get("/api/v2/stops/IDFM:70001/timetable?lineId=" + MiniGtfs.NOCTILIEN_11 + "&date=2026-10-12&serviceDay=true").json();
+
+        assertThat(times(sheet)).hasSize(6)
+            .startsWith(Instant.parse("2026-10-12T22:30:00Z")).endsWith(Instant.parse("2026-10-13T03:30:00Z"));
+    }
+
+    private static List<Instant> times(JsonNode timetable) {
+        assertThat(timetable.path("directions")).hasSize(1);
+        return timetable.path("directions").path(0).path("departures").values().stream()
+            .map(departure -> Instant.parse(departure.path("time").asString())).toList();
+    }
+
+    @Test
     void readsTheTimetablesOfAStopAtOnceAsOneByOne() {
         LocalDate date = LocalDate.of(2026, 10, 12);
         Map<LocalDate, Map<String, List<TimetableRow>>> atOnce = networkRepository.findTimetables("IDFM:70001", date, 2).stream()
