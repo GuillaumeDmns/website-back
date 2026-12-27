@@ -48,6 +48,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -232,6 +235,9 @@ public class Alerts {
     /** In the order they happened */
     private final Deque<Unsent> unsent = new ArrayDeque<>();
 
+    /** One notification at a time, in order, without the lock: ntfy may not answer for 10 s */
+    private final ExecutorService sender = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+
     private List<Alert> current = List.of();
 
     private Instant checkedAt;
@@ -336,15 +342,20 @@ public class Alerts {
         }
     }
 
-    /** Works out what is wrong now, raises and resolves alerts */
-    public synchronized State check() {
+    /** Works out what is wrong now, raises and resolves alerts, over once their notifications are sent */
+    public State check() {
+        State state = workOut();
+        CompletableFuture.runAsync(this::sendUnsent, sender).join();
+        return state;
+    }
+
+    private synchronized State workOut() {
         Instant now = clock.instant();
         for (Mute mute : List.copyOf(mutes.values())) {
             if (mute.until() != null && !mute.until().isAfter(now)) {
                 removeMute(mute.id());
             }
         }
-        sendUnsent();
         List<Found> found = find(now);
         Map<String, Found> byId = new LinkedHashMap<>();
         found.forEach(alert -> byId.putIfAbsent(alert.id(), alert));
@@ -386,10 +397,15 @@ public class Alerts {
         return snapshot();
     }
 
-    /** The last check, a new one when the last is over a minute old (the tests, without scheduling) */
+    /**
+     * The last check, a new one when the last is over a minute old (the tests, without scheduling), its notifications
+     * not waited for
+     */
     public synchronized State state() {
         if (checkedAt == null || checkedAt.isBefore(clock.instant().minus(Duration.ofMinutes(1)))) {
-            return check();
+            State state = workOut();
+            sender.execute(this::sendUnsent);
+            return state;
         }
         return snapshot();
     }
@@ -419,23 +435,29 @@ public class Alerts {
             return;
         }
         unsent.addLast(new Unsent(event, untold));
-        // Others wait already: ntfy has just been tried
-        if (unsent.size() == 1) {
-            sendUnsent();
-        } else if (unsent.size() > UNSENT) {
-            unsent.removeFirst();
+    }
+
+    /** Sends the notifications waiting, in order, up to the first one ntfy doesn't take ({@link #sender} only) */
+    private void sendUnsent() {
+        for (Unsent next = nextUnsent(); next != null; next = nextUnsent()) {
+            Outcome outcome = notify(next);
+            synchronized (this) {
+                if (outcome == Outcome.NO_ANSWER) {
+                    while (unsent.size() > UNSENT) {
+                        unsent.removeFirst();
+                    }
+                    return;
+                }
+                // Maybe gone already: resolved while it was sent
+                unsent.remove(next);
+            }
         }
     }
 
-    /** Sends the notifications waiting, in order, up to the first one ntfy doesn't take: each try may last 10 s */
-    private void sendUnsent() {
-        while (!unsent.isEmpty()) {
-            Unsent next = unsent.getFirst();
-            if (!muted(next.event().id()) && notify(next) == Outcome.NO_ANSWER) {
-                return;
-            }
-            unsent.removeFirst();
-        }
+    /** The first notification waiting, the muted ones forgotten, null when there is none */
+    private synchronized Unsent nextUnsent() {
+        unsent.removeIf(waiting -> muted(waiting.event().id()));
+        return unsent.peekFirst();
     }
 
     private Outcome notify(Unsent notification) {
