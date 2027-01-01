@@ -180,14 +180,16 @@ public class RideService {
             }
         }
 
-        // Beyond what the stop lists (real time only goes so far): the schedule, without the trips already listed
-        Instant until = Optional.ofNullable(covered).orElse(now);
+        // Beyond what the stop lists (real time only goes so far): the schedule, without the trips already listed. Nothing
+        // listed that way (real time for the other direction only): the whole schedule, a departure staying as long after
+        // its time as on the stop's page, never gone while its train is still to come
+        Instant from = covered == null ? now.minus(DepartureService.PAST_MARGIN) : covered.plus(SAME_SCHEDULE);
         for (Scheduled ride : scheduled) {
             boolean known = listed.stream().anyMatch(departure -> ride.number() != null
                 ? ride.number().equals(departure.trainNumber())
                 : departure.aimedTime() != null && Duration.between(departure.aimedTime(), ride.departure()).abs().compareTo(SAME_SCHEDULE) <= 0);
             // (a minute after the last one listed: the same vehicle a few seconds off in the schedule)
-            if (!known && ride.departure().isAfter(until.plus(SAME_SCHEDULE))) {
+            if (!known && ride.departure().isAfter(from)) {
                 String mission = DepartureService.isMission(ride.headsign()) ? ride.headsign() : null;
                 Departure departure = Departure.scheduled(ride.departure(), mission, ride.number());
                 rides.add(new Ride(departure, Optional.ofNullable(ride.terminus()).orElse(ride.headsign()), ride.arrival(), "scheduled",

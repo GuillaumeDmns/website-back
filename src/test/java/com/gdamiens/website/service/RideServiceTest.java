@@ -2,9 +2,12 @@ package com.gdamiens.website.service;
 
 import com.gdamiens.website.controller.object.v2.Departure;
 import com.gdamiens.website.controller.object.v2.LineBranch;
+import com.gdamiens.website.controller.object.v2.LineDepartures;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LineDirection;
+import com.gdamiens.website.controller.object.v2.Ride;
 import com.gdamiens.website.controller.object.v2.RideSpan;
+import com.gdamiens.website.controller.object.v2.StopDepartures;
 import com.gdamiens.website.controller.object.v2.StopRef;
 import com.gdamiens.website.repository.NetworkRepository;
 import com.gdamiens.website.repository.NetworkRepository.ScheduledRideRow;
@@ -17,11 +20,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -83,6 +90,32 @@ class RideServiceTest {
         // No ride known: no quay left out
         assertThat(RideService.otherQuays(List.of(), maillard)).isEmpty();
         assertThat(RideService.otherQuays(List.of(row("IDFM:12273", true)), maillard)).isEmpty();
+    }
+
+    @Test
+    void keepsAScheduledDepartureUntilItsTimeWhenOnlyTheOtherWayHasRealTime() {
+        // The RER B at La Croix de Berny on 1 January 2027: real time towards the south only, the 14:23:57 to Paris gone
+        // from the list at 14:23:01
+        LocalDate today = LocalDate.now(ParisTime.ZONE);
+        Instant now = Instant.now();
+        List<ScheduledRideRow> rows = IntStream.of(-90, -30, 30, 600)
+            .map(seconds -> (int) Duration.between(ParisTime.ofServiceDay(today, 0), now.plusSeconds(seconds)).toSeconds())
+            .boxed().map(ride(today)).toList();
+        NetworkRepository repository = mock(NetworkRepository.class);
+        when(repository.findScheduledRides(any(), any(), any(), any(), anyInt(), anyInt())).thenReturn(rows);
+        NetworkService network = mock(NetworkService.class);
+        when(network.getStopArea(any())).thenReturn(Optional.empty());
+        when(network.getLineDetail(any())).thenReturn(Optional.empty());
+        DepartureService departures = mock(DepartureService.class);
+        when(departures.getDepartures(any(), any(), anyInt())).thenReturn(Optional.of(new StopDepartures(null, true,
+            List.of(new LineDepartures(null, "Robinson", List.of(departure(now.plusSeconds(300), null)))))));
+        when(departures.freshFor(anyString())).thenReturn(Optional.empty());
+
+        List<Ride> rides = new RideService(departures, network, repository).getRides("C01743", "IDFM:1", "IDFM:2", null, 8);
+
+        // The one gone over a minute ago left out, the ones just gone, about to leave and to come kept
+        assertThat(rides).extracting(ride -> ride.departure().time())
+            .containsExactlyElementsOf(rows.stream().skip(1).map(row -> ParisTime.ofServiceDay(today, row.departureSeconds())).toList());
     }
 
     @Test
