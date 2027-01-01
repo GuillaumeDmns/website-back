@@ -114,6 +114,20 @@ class JourneysIT extends IntegrationTest {
     }
 
     @Test
+    void noPublicTransportWithinReachIsAnEmptyPlanToo() {
+        Api user = newUser().api();
+        for (String id : List.of("no_origin", "no_destination", "no_origin_nor_destination")) {
+            EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404,
+                "{\"error\":{\"id\":\"" + id + "\",\"message\":\"Public transport is not reachable\"}}"));
+
+            Api.Response plan = user.get(journey());
+
+            assertThat(plan.status()).isEqualTo(200);
+            assertThat(plan.json().path("journeys")).isEmpty();
+        }
+    }
+
+    @Test
     void givesAWalkAgainFromWhereTheTravellerIs() {
         Api user = newUser().api();
 
@@ -141,7 +155,9 @@ class JourneysIT extends IntegrationTest {
 
         assertThat(user.get("/api/v2/journeys?from=Chatelet&to=IDFM:70002").status()).isEqualTo(400);
         EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(400, "{\"error\":{\"id\":\"unknown_object\"}}"));
-        assertThat(user.get(journey()).status()).isEqualTo(400);
+        Api.Response unknown = user.get(journey());
+        assertThat(unknown.status()).isEqualTo(400);
+        assertThat(unknown.json().path("code").asString()).isEqualTo("unknown_place");
         assertThat(user.get(walk()).status()).isEqualTo(400);
         EXTERNAL.on("/prim/v2/navitia/journeys", Response.json(404, "{\"error\":{\"id\":\"unknown_object\"}}"));
         assertThat(user.get(journey()).status()).isEqualTo(400);

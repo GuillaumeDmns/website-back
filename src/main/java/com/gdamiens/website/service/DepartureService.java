@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -89,6 +90,23 @@ public class DepartureService {
     private final TtlCache<String, Optional<StopDepartures>> cache = new TtlCache<>(LONGEST, 10000);
 
     private final TtlCache<String, Optional<PrimAnswer<List<StopCall>>>> callCache = new TtlCache<>(LONGEST, 10000);
+
+    /**
+     * PRIM stops giving many trains about their time, a few of them still at the platform (of 72 departures followed on
+     * 31 December 2026 and 1 January 2027, 25 gone within the minute after their time, 4 before it): one missing from
+     * an answer less than this before its time is kept until {@link #PAST_MARGIN} after it. Missing sooner, it is taken
+     * out as PRIM does.
+     */
+    private static final Duration VANISHED_BEFORE = Duration.ofMinutes(1);
+
+    /** An answer older than this says nothing of what is missing from the next one */
+    private static final Duration LAST_ANSWER = Duration.ofMinutes(2);
+
+    /** Trains of each stop area's last answer leaving soon, to find the ones missing from the next */
+    private final Map<String, LastAnswer> lastAnswers = new ConcurrentHashMap<>();
+
+    private record LastAnswer(Instant at, List<StopCall> trains) {
+    }
 
     public DepartureService(NetworkService networkService, NetworkRepository networkRepository, PrimRealtimeClient primRealtimeClient,
                             TrafficService trafficService) {
@@ -187,7 +205,7 @@ public class DepartureService {
     private Optional<List<StopCall>> calls(String stopAreaId) {
         return callCache.getRenewed(stopAreaId, id -> {
             try {
-                return Optional.of(primRealtimeClient.getStopCalls(id));
+                return Optional.of(withVanished(id, primRealtimeClient.getStopCalls(id), Instant.now()));
             } catch (QuotaExceededException e) {
                 if (e.isGuestShare()) {
                     throw e;
@@ -199,6 +217,68 @@ public class DepartureService {
                 return Optional.empty();
             }
         }, answer -> answer.map(calls -> calls.goodFor(Instant.now())).orElse(WITHOUT_REALTIME)).map(PrimAnswer::value);
+    }
+
+    private PrimAnswer<List<StopCall>> withVanished(String stopAreaId, PrimAnswer<List<StopCall>> answer, Instant now) {
+        LastAnswer last = lastAnswers.get(stopAreaId);
+        List<StopCall> calls = last == null || last.at().isBefore(now.minus(LAST_ANSWER)) ? answer.value()
+            : withVanished(last.trains(), answer.value(), now);
+        // Only what the next answer, before this one is too old, may have to keep
+        Instant until = now.plus(LAST_ANSWER).plus(VANISHED_BEFORE);
+        List<StopCall> trains = calls.stream()
+            .filter(call -> !trainNames(call).isEmpty() && call.departureTime() != null && call.departureTime().isBefore(until))
+            .toList();
+        if (trains.isEmpty()) {
+            lastAnswers.remove(stopAreaId);
+        } else {
+            lastAnswers.put(stopAreaId, new LastAnswer(now, trains));
+        }
+        if (lastAnswers.size() > 1000) {
+            lastAnswers.values().removeIf(kept -> kept.at().isBefore(now.minus(LAST_ANSWER)));
+        }
+        return new PrimAnswer<>(calls, answer.madeAt());
+    }
+
+    /**
+     * PRIM's [calls] with the trains of its answer before ([last]) missing from them about their time, unless it said
+     * them departed, cancelled or missed. Only those with a number or a mission: another vehicle (a metro, a bus) can't be
+     * told from the one behind it, and would be listed twice.
+     */
+    static List<StopCall> withVanished(List<StopCall> last, List<StopCall> calls, Instant now) {
+        List<StopCall> vanished = last.stream()
+            .filter(call -> call.departureTime() != null && call.departureTime().isAfter(now.minus(PAST_MARGIN))
+                && call.departureTime().isBefore(now.plus(VANISHED_BEFORE)))
+            .filter(call -> !SiriValues.gone(call.departureStatus()) && !SiriValues.DEPARTED.equals(call.departureStatus()))
+            .filter(call -> !trainNames(call).isEmpty() && calls.stream().noneMatch(other -> sameTrain(call, other)))
+            // Nothing says any more that it stands there
+            .map(StopCall::withoutPresence)
+            .toList();
+        return vanished.isEmpty() ? calls : Stream.concat(calls.stream(), vanished.stream()).toList();
+    }
+
+    /** By its number, by its mission when one of them has no number, else by its scheduled time and destination */
+    private static boolean sameTrain(StopCall call, StopCall other) {
+        if (!call.lineId().equals(other.lineId())) {
+            return false;
+        }
+        Set<String> names = trainNames(call);
+        Set<String> otherNames = trainNames(other);
+        if (names.stream().anyMatch(name -> isTrainNumber(name) && otherNames.contains(name))) {
+            return true;
+        }
+        boolean sameMission = names.stream().anyMatch(otherNames::contains);
+        boolean numbered = names.stream().anyMatch(DepartureService::isTrainNumber) && otherNames.stream().anyMatch(DepartureService::isTrainNumber);
+        if (sameMission && !numbered) {
+            return true;
+        }
+        return call.aimedTime() != null && call.aimedTime().equals(other.aimedTime())
+            && normalize(call.destination()).equals(normalize(other.destination()));
+    }
+
+    /** Its train number and mission code, as far as the real time gives them */
+    private static Set<String> trainNames(StopCall call) {
+        return Stream.of(call.vehicleJourneyName(), call.journeyNote()).filter(name -> isTrainNumber(name) || isMission(name))
+            .collect(Collectors.toSet());
     }
 
     /** @param realtime false to only read the schedule */

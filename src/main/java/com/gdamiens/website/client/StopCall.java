@@ -73,6 +73,13 @@ public record StopCall(String lineId, String destination, Instant aimedDeparture
         return firstNonNull(aimedDeparture, aimedArrival);
     }
 
+    /** The same passage, without what was said of the vehicle being at the stop */
+    public StopCall withoutPresence() {
+        return new StopCall(lineId, destination, aimedDeparture, expectedDeparture, aimedArrival, expectedArrival,
+            SiriValues.ARRIVED.equals(departureStatus) ? null : departureStatus, arrivalStatus, platform, null, vehicleJourneyName,
+            journeyNote, stopName, quayId, boarding, trainLength, note, arrivalPlatform, alighting);
+    }
+
     /** @return null for a visit without line */
     public static StopCall from(MonitoredStopVisit visit) {
         MonitoredVehicleJourney journey = visit == null ? null : visit.getMonitoredVehicleJourney();
