@@ -59,7 +59,7 @@ public class DepartureService {
     private static final Duration SCHEDULE_WINDOW = Duration.ofHours(2);
 
     /** Departures that just left are still shown for a short while */
-    private static final Duration PAST_MARGIN = Duration.ofSeconds(60);
+    static final Duration PAST_MARGIN = Duration.ofSeconds(60);
 
     /**
      * A vehicle the real time says has arrived (and not left) stays listed this long after its departure time: a train
