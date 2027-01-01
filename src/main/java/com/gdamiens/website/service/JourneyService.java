@@ -171,7 +171,7 @@ public class JourneyService {
             response = navitiaClient.planWalkingPath(toNavitiaPlace(from), toNavitiaPlace(to), null,
                 walkingSpeed == null ? null : walkingSpeed.metersPerSecond);
         } catch (NavitiaException e) {
-            if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
+            if (withoutSolution(e)) {
                 return Optional.empty();
             }
             throw failure(e, "Walking path");
@@ -205,6 +205,16 @@ public class JourneyService {
     }
 
     /**
+     * Navitia knows both places but no way between them: nothing with the modes asked for ({@code no_solution}), or no
+     * public transport within reach of one of them ({@code no_origin}, {@code no_destination}, {@code
+     * no_origin_nor_destination}: a tram only to the far countryside, a place out of the region)
+     */
+    static boolean withoutSolution(NavitiaException e) {
+        return StringUtils.containsAny(e.getResponseBody(), "\"no_solution\"", "\"no_origin\"", "\"no_destination\"",
+            "\"no_origin_nor_destination\"");
+    }
+
+    /**
      * What the caller is told of Navitia's error. A key or a quota refused by PRIM (401, 403, 429) is no fault of the
      * place asked for: 503 as when PRIM is down, any other 4xx a place Navitia doesn't know.
      */
@@ -215,9 +225,10 @@ public class JourneyService {
             return new PrimUnavailableException("Navitia answered " + status);
         }
         if (status.is4xxClientError()) {
-            return new CustomException(request + " request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST);
+            return new CustomException(request + " request rejected: unknown or unreachable place", HttpStatus.BAD_REQUEST, "unknown_place");
         }
-        return new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY);
+        // With a code: without one, the apps take a 502 for the proxy's, the server restarting, and show an old answer
+        return new CustomException("Journey planning unavailable", HttpStatus.BAD_GATEWAY, "journeys_unavailable");
     }
 
     private JourneyPlan compute(JourneyQuery query) {
@@ -238,7 +249,7 @@ public class JourneyService {
                 query.maxTransfers());
         } catch (NavitiaException e) {
             // No solution (e.g. no public transport at night) is not an error for the app
-            if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
+            if (withoutSolution(e)) {
                 return new JourneyPlan(List.of(), null, null);
             }
             throw failure(e, "Journey");
@@ -353,7 +364,7 @@ public class JourneyService {
         try {
             response = navitiaClient.planWalkingPath(take.lon() + ";" + take.lat(), leave.lon() + ";" + leave.lat(), null, null);
         } catch (NavitiaException e) {
-            if (StringUtils.contains(e.getResponseBody(), "no_solution")) {
+            if (withoutSolution(e)) {
                 return Optional.empty();
             }
             throw e;

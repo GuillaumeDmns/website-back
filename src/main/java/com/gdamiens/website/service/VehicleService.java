@@ -255,17 +255,22 @@ public class VehicleService {
      */
     public List<Vehicle> getVehicles(String lineId) {
         try {
-            Optional<NetworkVehicleFeed.Line> network = networkFeed.line(lineId);
-            if (network.isPresent()) {
-                pacing.watch(lineId);
-                NetworkVehicleFeed.Line line = network.get();
-                return networkCache.get(new NetworkKey(lineId, line.at()), key -> load(lineId, line::journeys, "network"));
-            }
-            return cache.get(lineId, id -> load(id, () -> lineJourneys(id), "line"), pacing.interval(lineId));
+            return vehicles(lineId);
         } catch (QuotaExceededException e) {
             // The guests' share is used up: no vehicles for this caller, not cached so that accounts keep them
             return List.of();
         }
+    }
+
+    /** @throws QuotaExceededException when the guests' share is used up */
+    private List<Vehicle> vehicles(String lineId) {
+        Optional<NetworkVehicleFeed.Line> network = networkFeed.line(lineId);
+        if (network.isPresent()) {
+            pacing.watch(lineId);
+            NetworkVehicleFeed.Line line = network.get();
+            return networkCache.get(new NetworkKey(lineId, line.at()), key -> load(lineId, line::journeys, "network"));
+        }
+        return cache.get(lineId, id -> load(id, () -> lineJourneys(id), "line"), pacing.interval(lineId));
     }
 
     /** The lines something is kept of from a load to the next */
@@ -323,13 +328,29 @@ public class VehicleService {
      * within {@link #SAME_RUN}): a departure of a stop's board. Read from what the line's vehicles are placed from (network
      * snapshot, else the line's own estimated-timetable as paced and cached for its vehicles): never a request of its
      * own.
+     *
+     * @throws QuotaExceededException when it isn't found because the guests' share is used up: the apps say so, not that
+     *                                the train isn't followed
      */
     public Optional<VehicleRun> getRun(String lineId, String vehicleId, String stopAreaId, String trainNumber, Instant aimed) {
+        try {
+            return findRun(lineId, vehicleId, stopAreaId, trainNumber, aimed, vehicles(lineId));
+        } catch (QuotaExceededException refused) {
+            // What was last loaded for the accounts may still have it
+            Optional<VehicleRun> run = findRun(lineId, vehicleId, stopAreaId, trainNumber, aimed, List.of());
+            if (run.isEmpty()) {
+                throw refused;
+            }
+            return run;
+        }
+    }
+
+    private Optional<VehicleRun> findRun(String lineId, String vehicleId, String stopAreaId, String trainNumber, Instant aimed,
+                                         List<Vehicle> vehicles) {
         Optional<LineDetail> detail = networkService.getLineDetail(lineId);
         if (detail.isEmpty()) {
             return Optional.empty();
         }
-        List<Vehicle> vehicles = getVehicles(lineId);
         List<EstimatedVehicleJourney> journeys = withoutCopies(networkFeed.line(lineId).map(NetworkVehicleFeed.Line::journeys)
             .orElseGet(() -> lastAnswer(lineId).map(PrimAnswer::value).orElse(List.of())));
         if (journeys.isEmpty()) {

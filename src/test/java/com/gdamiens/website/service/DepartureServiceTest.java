@@ -133,6 +133,44 @@ class DepartureServiceTest {
             .containsExactly(tuple("134706", "C"), tuple("134710", "A"));
     }
 
+    @Test
+    void aTrainPrimStopsGivingAboutItsTimeStaysAMinuteAfterIt() {
+        StopCall train = train("133546", "POVA", 0);
+        StopCall next = train("133548", "POVA", 15);
+
+        // Gone from the answer 20 s before its time, then 50 s after it: still listed, no longer said at the stop
+        List<StopCall> kept = DepartureService.withVanished(List.of(train, next), List.of(next), SEVEN_PM.minusSeconds(20));
+        assertThat(kept).extracting(StopCall::vehicleJourneyName).containsExactlyInAnyOrder("133546", "133548");
+        assertThat(DepartureService.withVanished(kept, List.of(next), SEVEN_PM.plusSeconds(50))).hasSize(2)
+            .filteredOn(call -> call.vehicleJourneyName().equals("133546")).singleElement()
+            .satisfies(call -> assertThat(call.vehicleAtStop()).isNull());
+        // A minute after it, gone; missing long before its time, as PRIM says
+        assertThat(DepartureService.withVanished(kept, List.of(next), SEVEN_PM.plusSeconds(61))).containsExactly(next);
+        assertThat(DepartureService.withVanished(List.of(train, next), List.of(next), SEVEN_PM.minusSeconds(120))).containsExactly(next);
+    }
+
+    @Test
+    void aTrainStillGivenOrSaidGoneIsNotKeptTwice() {
+        StopCall train = train("133546", "POVA", 0);
+        // The same one, late; then without its number, by its mission
+        StopCall late = train("133546", "POVA", 4);
+        StopCall unnumbered = train(null, "POVA", 1);
+        assertThat(DepartureService.withVanished(List.of(train), List.of(late), SEVEN_PM)).containsExactly(late);
+        assertThat(DepartureService.withVanished(List.of(train), List.of(unnumbered), SEVEN_PM)).containsExactly(unnumbered);
+        // Left, cancelled, or a vehicle without name that the next one can't be told from
+        assertThat(DepartureService.withVanished(List.of(withStatus("departed", false), withStatus("cancelled", false),
+            call("C01371", "La Défense", "Nation", 0, 0, null)), List.of(), SEVEN_PM)).isEmpty();
+        StopCall departed = new StopCall("C01740", "Paris Saint-Lazare", null, SEVEN_PM, null, null, "departed", null, null, false, "133546",
+            null, "S", null, null, null, null, null, null);
+        assertThat(DepartureService.withVanished(List.of(departed), List.of(), SEVEN_PM)).isEmpty();
+    }
+
+    private static StopCall train(String number, String mission, int minutes) {
+        Instant time = SEVEN_PM.plusSeconds(minutes * 60L);
+        return new StopCall("C01740", "Paris Saint-Lazare", null, time, null, null, "onTime", null, "2", true, number, mission,
+            "La Défense", null, null, null, null, null, null);
+    }
+
     private static StopCall arriving(String train, String platform, Boolean alighting) {
         return new StopCall("C01740", "Paris Saint-Lazare", null, SEVEN_PM, null, SEVEN_PM, null, null, platform, false, train, null,
             "Bécon les Bruyères", null, null, null, null, platform, alighting);

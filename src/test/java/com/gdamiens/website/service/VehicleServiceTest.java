@@ -49,6 +49,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -355,6 +356,15 @@ class VehicleServiceTest {
         assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LINE_SHORTEST);
         assertThat(reload(TRAIN_LINE)).isEmpty();
         assertThat(service.freshFor(TRAIN_LINE)).contains(VehiclePacing.LINE_SHORTEST);
+    }
+
+    @Test
+    void aRunNotFoundForWantOfTheGuestsShareSaysSo() {
+        when(prim.getEstimatedVehicleJourneys(TRAIN_LINE))
+            .thenThrow(new QuotaExceededException("used up", QuotaExceededException.GUEST_QUOTA_EXHAUSTED));
+
+        assertThat(service.getVehicles(TRAIN_LINE)).isEmpty();
+        assertThatThrownBy(() -> service.getRun(TRAIN_LINE, null, M.id(), "123457", null)).isInstanceOf(QuotaExceededException.class);
     }
 
     @Test
