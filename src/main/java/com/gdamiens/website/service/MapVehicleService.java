@@ -52,6 +52,14 @@ public class MapVehicleService {
     /** When to ask again while lines are still being placed or the network's first answer is on its way */
     private static final Duration SOON = Duration.ofSeconds(3);
 
+    /**
+     * The network's first answer not there by then (read within a few seconds of being asked for): PRIM is down or its
+     * quota used up, asked again {@link #LATER} only
+     */
+    private static final Duration EXPECTED = Duration.ofSeconds(20);
+
+    private static final Duration LATER = Duration.ofSeconds(30);
+
     /** When to ask again on a server that doesn't read the network's vehicles */
     private static final Duration OFF = Duration.ofMinutes(5);
 
@@ -79,6 +87,11 @@ public class MapVehicleService {
     private final Map<String, Placed> placed = new ConcurrentHashMap<>();
 
     private final Map<String, CompletableFuture<Placed>> placing = new ConcurrentHashMap<>();
+
+    /** Since when the network's answer is missing while asked for, null when it is there; and when it was last seen missing */
+    private volatile Instant missingSince;
+
+    private volatile Instant missingAt;
 
     /** @param snapshot when the network was read */
     private record Placed(Instant snapshot, List<Located> vehicles) {
@@ -122,8 +135,16 @@ public class MapVehicleService {
         pacing.watchNetwork();
         Instant snapshot = networkFeed.usableAt().orElse(null);
         if (snapshot == null) {
+            Instant now = clock.instant();
+            Instant last = missingAt;
+            if (missingSince == null || last == null || last.isBefore(now.minus(VehiclePacing.WATCHED))) {
+                // Nobody asked for a while, the network wasn't read: a new wait
+                missingSince = now;
+            }
+            missingAt = now;
             return new MapVehicles(clock.instant(), !networkFeed.enabled(), List.of(), List.of());
         }
+        missingSince = null;
         Instant now = clock.instant();
         placed.values().removeIf(last -> last.snapshot().isBefore(now.minus(NetworkVehicleFeed.MAX_AGE)));
 
@@ -151,7 +172,12 @@ public class MapVehicleService {
         if (!networkFeed.enabled()) {
             return OFF;
         }
-        return vehicles.complete() ? networkFeed.freshFor().orElse(SOON) : SOON;
+        Instant missing = missingSince;
+        if (missing != null && missing.isBefore(clock.instant().minus(EXPECTED))) {
+            return LATER;
+        }
+        // Due already: about to be read
+        return vehicles.complete() ? networkFeed.freshFor().orElse(EXPECTED) : SOON;
     }
 
     private boolean upToDate(String lineId, Instant snapshot) {

@@ -150,6 +150,15 @@ class MapVehicleServiceTest {
         // Asked for: the feed reads it
         verify(pacing).watchNetwork();
 
+        assertThat(service.freshFor(none)).isLessThan(Duration.ofSeconds(10));
+
+        // Still none: PRIM is down or its quota used up, the apps don't ask every few seconds for hours
+        clock.advance(Duration.ofSeconds(25));
+        assertThat(service.freshFor(service.getVehicles(PARIS, ALL))).isEqualTo(Duration.ofSeconds(30));
+        // Asked for again later: a new wait
+        clock.advance(Duration.ofMinutes(10));
+        assertThat(service.freshFor(service.getVehicles(PARIS, ALL))).isLessThan(Duration.ofSeconds(10));
+
         when(feed.enabled()).thenReturn(false);
         MapVehicles off = service.getVehicles(PARIS, ALL);
         assertThat(off.complete()).isTrue();
