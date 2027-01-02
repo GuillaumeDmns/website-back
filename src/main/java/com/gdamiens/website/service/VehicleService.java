@@ -408,10 +408,11 @@ public class VehicleService {
         }
         // The calls still to make whose times are gone without being recorded yet: passed as far as they say
         Set<String> recorded = past.stream().map(PastCall::stopId).collect(Collectors.toSet());
+        Duration delay = unannouncedDelay(journey, stopAreas, now);
         for (EstimatedCall call : calls(journey)) {
             String stopAreaId = stopArea(quayId(call), stopAreas);
-            Instant arrival = parse(call.getExpectedArrivalTime());
-            Instant departure = parse(call.getExpectedDepartureTime());
+            Instant arrival = expectedArrival(call, delay);
+            Instant departure = expectedDeparture(call, delay);
             Instant leaves = departure != null ? departure : arrival;
             if (stopAreaId == null || !names.containsKey(stopAreaId) || recorded.contains(stopAreaId) || cancelled(call)
                 || leaves == null || !leaves.isBefore(now.minus(PAST_MARGIN))) {
@@ -930,14 +931,69 @@ public class VehicleService {
             vehicle.trainLength(), vehicle.journeyKey());
     }
 
+    /**
+     * How late the vehicle left the last stop it was measured leaving, when the times the feed expects it at next can't
+     * be right: one is over by {@link #PAST_MARGIN} without the vehicle recorded there. Null otherwise: they are the
+     * best there is. The feed says some trains on time, or less late than they are, until long after: a RER B of
+     * 31 December 2026 expected at Arcueil - Cachan at 17:13:55 left Gentilly, two stops before, at 17:13:39. On 2 January 2027 (RER B, 40 min, a train measured leaving is recorded about a minute after it did), 11 %
+     * of the answers had such a stop: the next departure was then 51 s later than the feed's time (median), 8 s later
+     * with the delay measured.
+     */
+    private static Duration unannouncedDelay(EstimatedVehicleJourney journey, Map<String, String> quayStopAreas, Instant now) {
+        String id = Optional.ofNullable(journey.getDatedVehicleJourneyRef()).map(DatedVehicleJourneyRef::getValue).orElse("");
+        RecordedCall last = recordedCalls(journey).stream().filter(call -> parse(call.getActualDepartureTime()) != null)
+            .max(Comparator.comparing(call -> parse(call.getActualDepartureTime()))).orElse(null);
+        // A journey of passages mixes vehicles: the delay of one isn't the others'
+        if (last == null || parse(last.getAimedDepartureTime()) == null || id.startsWith(PASSAGES_PRODUCER)) {
+            return null;
+        }
+        Set<String> recorded = recordedCalls(journey).stream().map(call -> stopArea(quayId(call), quayStopAreas))
+            .filter(Objects::nonNull).collect(Collectors.toSet());
+        boolean overdue = false;
+        for (EstimatedCall call : calls(journey)) {
+            String stopAreaId = stopArea(quayId(call), quayStopAreas);
+            Instant leaves = Optional.ofNullable(parse(call.getExpectedDepartureTime())).orElse(parse(call.getExpectedArrivalTime()));
+            if (stopAreaId == null || leaves == null || cancelled(call) || recorded.contains(stopAreaId)) {
+                continue;
+            }
+            Instant aimed = Optional.ofNullable(parse(call.getAimedDepartureTime())).orElse(parse(call.getAimedArrivalTime()));
+            if (aimed == null) {
+                // Some stops' times moved and not the others': out of order
+                return null;
+            }
+            overdue |= leaves.isBefore(now.minus(PAST_MARGIN)) && aimed.isAfter(parse(last.getAimedDepartureTime()));
+        }
+        return overdue ? Duration.between(parse(last.getAimedDepartureTime()), parse(last.getActualDepartureTime())) : null;
+    }
+
+    /** The time [expected] by the feed, never sooner than [aimed] with the [delay] measured ({@link #unannouncedDelay}) */
+    private static Instant expected(String expected, String aimed, Duration delay) {
+        Instant time = parse(expected);
+        Instant scheduled = parse(aimed);
+        if (time == null || scheduled == null || delay == null) {
+            return time;
+        }
+        Instant late = scheduled.plus(delay);
+        return late.isAfter(time) ? late : time;
+    }
+
+    private static Instant expectedArrival(EstimatedCall call, Duration delay) {
+        return expected(call.getExpectedArrivalTime(), call.getAimedArrivalTime(), delay);
+    }
+
+    private static Instant expectedDeparture(EstimatedCall call, Duration delay) {
+        return expected(call.getExpectedDepartureTime(), call.getAimedDepartureTime(), delay);
+    }
+
     private static Run toRun(EstimatedVehicleJourney journey, Map<String, String> quayStopAreas, Instant now) {
+        Duration delay = unannouncedDelay(journey, quayStopAreas, now);
         List<TimedCall> calls = calls(journey).stream()
             // A stop the vehicle won't make
             .filter(call -> !cancelled(call))
             .map(call -> {
                 String stopAreaId = stopArea(quayId(call), quayStopAreas);
-                Instant expected = Optional.ofNullable(parse(call.getExpectedArrivalTime())).orElse(parse(call.getExpectedDepartureTime()));
-                Instant departure = Optional.ofNullable(parse(call.getExpectedDepartureTime()))
+                Instant expected = Optional.ofNullable(expectedArrival(call, delay)).orElse(expectedDeparture(call, delay));
+                Instant departure = Optional.ofNullable(expectedDeparture(call, delay))
                     .filter(time -> expected != null && time.isAfter(expected)).orElse(null);
                 Instant aimed = Optional.ofNullable(parse(call.getAimedArrivalTime())).orElse(parse(call.getAimedDepartureTime()));
                 String platform = SiriValues.platform(
