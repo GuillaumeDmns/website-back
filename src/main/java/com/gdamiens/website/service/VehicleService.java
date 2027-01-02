@@ -934,10 +934,11 @@ public class VehicleService {
     /**
      * How late the vehicle left the last stop it was measured leaving, when the times the feed expects it at next can't
      * be right: one is over by {@link #PAST_MARGIN} without the vehicle recorded there. Null otherwise: they are the
-     * best there is. The feed says some trains on time, or less late than they are, until long after: a RER B of
-     * 31 December 2026 expected at Arcueil - Cachan at 17:13:55 left Gentilly, two stops before, at 17:13:39. On 2 January 2027 (RER B, 40 min, a train measured leaving is recorded about a minute after it did), 11 %
-     * of the answers had such a stop: the next departure was then 51 s later than the feed's time (median), 8 s later
-     * with the delay measured.
+     * best there is. The feed says some trains on time, or less late than they are, until long after: a RER B of 31
+     * December 2026 expected at Arcueil - Cachan at 17:13:55 left Gentilly, two stops before, at 17:13:39. On 2 January
+     * 2027 (RER B, 40 min, a train measured leaving is recorded about a minute after it did), 11 % of the answers had
+     * such a stop: the next departure was then 51 s later than the feed's time (median), 8 s later with the delay
+     * measured.
      */
     private static Duration unannouncedDelay(EstimatedVehicleJourney journey, Map<String, String> quayStopAreas, Instant now) {
         String id = Optional.ofNullable(journey.getDatedVehicleJourneyRef()).map(DatedVehicleJourneyRef::getValue).orElse("");
