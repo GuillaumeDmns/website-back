@@ -31,6 +31,17 @@ class TtlCacheTest {
     }
 
     @Test
+    void givesWhatItKeepsWithoutLoading() throws InterruptedException {
+        TtlCache<String, Integer> cache = new TtlCache<>(Duration.ofMillis(20), 10);
+
+        assertThat(cache.ifPresent("a")).isEmpty();
+        cache.get("a", key -> 1);
+        assertThat(cache.ifPresent("a")).contains(1);
+        Thread.sleep(40);
+        assertThat(cache.ifPresent("a")).isEmpty();
+    }
+
+    @Test
     void aCallMayAcceptAnOlderValueThanAnother() throws InterruptedException {
         TtlCache<String, Integer> cache = new TtlCache<>(Duration.ofMinutes(1), 10);
         AtomicInteger loads = new AtomicInteger();

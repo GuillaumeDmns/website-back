@@ -166,6 +166,11 @@ public class NetworkService {
         return toLinePaths(networkRepository.findBusPathsInBox(minLat, minLon, maxLat, maxLon), getLines());
     }
 
+    /** The lines running through a box, every mode, in their usual order */
+    public List<LineSummary> getLinesInBox(double minLat, double minLon, double maxLat, double maxLon) {
+        return toLineSummaries(networkRepository.findRouteIdsInBox(minLat, minLon, maxLat, maxLon));
+    }
+
     /**
      * One entry per line of {@code lines}, its paths together, in the lines' order; lines unknown, replacing another or
      * TER left out

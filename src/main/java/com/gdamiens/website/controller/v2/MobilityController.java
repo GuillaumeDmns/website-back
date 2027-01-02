@@ -9,6 +9,7 @@ import com.gdamiens.website.controller.object.v2.JourneyPlan;
 import com.gdamiens.website.controller.object.v2.LineDetail;
 import com.gdamiens.website.controller.object.v2.LinePaths;
 import com.gdamiens.website.controller.object.v2.LineServiceHours;
+import com.gdamiens.website.controller.object.v2.MapVehicles;
 import com.gdamiens.website.controller.object.v2.LineTraffic;
 import com.gdamiens.website.controller.object.v2.Ride;
 import com.gdamiens.website.controller.object.v2.RideSpan;
@@ -28,6 +29,7 @@ import com.gdamiens.website.security.UsageBudgets;
 import com.gdamiens.website.service.BikeService;
 import com.gdamiens.website.service.DepartureService;
 import com.gdamiens.website.service.JourneyService;
+import com.gdamiens.website.service.MapVehicleService;
 import com.gdamiens.website.service.JourneyService.JourneyQuery;
 import com.gdamiens.website.service.JourneyService.WalkingSpeed;
 import com.gdamiens.website.service.NetworkService;
@@ -54,7 +56,9 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -78,6 +82,12 @@ public class MobilityController {
     /** The widest box of bus paths, in degrees (about 7 km across in Paris): the map draws them close up only */
     private static final double MAX_BUS_BOX_DEGREES = 0.1;
 
+    /** The widest box of the buses' vehicles, in degrees (a large screen showing a neighbourhood): hundreds of lines further */
+    private static final double MAX_BUS_VEHICLES_DEGREES = 0.2;
+
+    /** The widest box of the other vehicles, in degrees: the whole region */
+    private static final double MAX_VEHICLES_DEGREES = 5;
+
     private final NetworkService networkService;
 
     private final DepartureService departureService;
@@ -89,6 +99,8 @@ public class MobilityController {
     private final TrafficService trafficService;
 
     private final VehicleService vehicleService;
+
+    private final MapVehicleService mapVehicleService;
 
     private final RideService rideService;
 
@@ -102,6 +114,7 @@ public class MobilityController {
 
     public MobilityController(NetworkService networkService, DepartureService departureService, SearchService searchService,
                               JourneyService journeyService, TrafficService trafficService, VehicleService vehicleService,
+                              MapVehicleService mapVehicleService,
                               RideService rideService, TimetableService timetableService, ServiceHoursService serviceHoursService,
                               BikeService bikeService, UsageBudgets usageBudgets) {
         this.networkService = networkService;
@@ -110,6 +123,7 @@ public class MobilityController {
         this.journeyService = journeyService;
         this.trafficService = trafficService;
         this.vehicleService = vehicleService;
+        this.mapVehicleService = mapVehicleService;
         this.rideService = rideService;
         this.timetableService = timetableService;
         this.serviceHoursService = serviceHoursService;
@@ -350,6 +364,26 @@ public class MobilityController {
         LineServiceHours hours = serviceHoursService.getLineServiceHours(lineId, serviceDay(date)).orElseThrow(() -> notFound("Line " + lineId));
         Freshness.say(response, Freshness.NETWORK);
         return hours;
+    }
+
+    @GetMapping("/vehicles")
+    @Operation(summary = "Vehicles of every line in a box, each with its way of the next minutes, for a map (real time of the whole network: no request per line). "
+        + "Buses in a box of 0.2 degree at most", security = @SecurityRequirement(name = "Auth. Token"))
+    public MapVehicles getMapVehicles(@Parameter(hidden = true) HttpServletResponse response,
+                                      @RequestParam double minLat, @RequestParam double minLon,
+                                      @RequestParam double maxLat, @RequestParam double maxLon,
+                                      @Parameter(description = "Modes to give, all of them by default") @RequestParam(required = false) Set<TransportMode> modes) {
+        checkPosition(minLat, minLon);
+        checkPosition(maxLat, maxLon);
+        Set<TransportMode> asked = modes == null || modes.isEmpty() ? EnumSet.allOf(TransportMode.class) : modes;
+        double widest = asked.contains(TransportMode.BUS) || asked.contains(TransportMode.NOCTILIEN) ? MAX_BUS_VEHICLES_DEGREES : MAX_VEHICLES_DEGREES;
+        // A hair wider: the sides come rounded
+        if (!(minLat <= maxLat && minLon <= maxLon && maxLat - minLat <= widest + 1e-6 && maxLon - minLon <= widest + 1e-6)) {
+            throw new CustomException("Invalid box", HttpStatus.BAD_REQUEST);
+        }
+        MapVehicles vehicles = mapVehicleService.getVehicles(new MapVehicleService.Box(minLat, minLon, maxLat, maxLon), asked);
+        Freshness.say(response, mapVehicleService.freshFor(vehicles));
+        return vehicles;
     }
 
     @GetMapping("/lines/{lineId}/vehicles")

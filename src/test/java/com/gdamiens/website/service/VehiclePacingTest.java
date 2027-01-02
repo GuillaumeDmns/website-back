@@ -53,6 +53,15 @@ class VehiclePacingTest {
     }
 
     @Test
+    void theMapOfEveryLinesVehiclesHasTheNetworkAskedWhateverIsWatched() {
+        pacing.watchNetwork();
+        assertThat(pacing.networkAsked()).isTrue();
+
+        clock.advance(VehiclePacing.WATCHED);
+        assertThat(pacing.networkAsked()).isFalse();
+    }
+
+    @Test
     void theDevelopmentMachineKeepsToItsShareOfTheProductionsQuota() {
         ApplicationProperties properties = new ApplicationProperties();
         properties.getVehicles().setQuotaShare(0.2);

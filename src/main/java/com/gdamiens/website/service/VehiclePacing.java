@@ -65,6 +65,9 @@ public class VehiclePacing {
     /** When each line was last asked for */
     private final Map<String, Instant> watched = new ConcurrentHashMap<>();
 
+    /** When the whole network was last asked for, null never */
+    private volatile Instant networkWatched;
+
     /** Lines PRIM gave no journey for at their last answer: a bus at night, a line without real time */
     private final Set<String> silent = ConcurrentHashMap.newKeySet();
 
@@ -87,14 +90,24 @@ public class VehiclePacing {
         watched.values().removeIf(at -> at.isBefore(now.minus(WATCHED)));
     }
 
+    /** The vehicles of the whole network are asked for (the map of every line's): read for a while, however few lines are watched */
+    public void watchNetwork() {
+        networkWatched = clock.instant();
+    }
+
     private int watchedLines(Instant now) {
         Instant since = now.minus(WATCHED);
         return (int) watched.values().stream().filter(at -> at.isAfter(since)).count();
     }
 
-    /** Enough lines are watched for the network feed to be worth asking; under that, the line is asked alone, fresher */
+    /**
+     * Enough lines are watched for the network feed to be worth asking, or the map of every line's vehicles; otherwise the
+     * line is asked alone, fresher
+     */
     public boolean networkAsked() {
-        return watchedLines(clock.instant()) >= NETWORK_FROM;
+        Instant now = clock.instant();
+        Instant map = networkWatched;
+        return map != null && map.isAfter(now.minus(WATCHED)) || watchedLines(now) >= NETWORK_FROM;
     }
 
     /** More requests made than the day has earned so far */

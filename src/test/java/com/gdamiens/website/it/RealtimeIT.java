@@ -251,6 +251,36 @@ class RealtimeIT extends IntegrationTest {
     }
 
     @Test
+    void givesTheVehiclesOfAPartOfTheMapFromTheNetworkFeedOnly() {
+        // A bus no other test asks the vehicles of: the last load of each line is kept
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        EXTERNAL.on("/prim/estimated-timetable", request -> Response.json(SiriJson.estimatedTimetable("ALL".equals(request.param("LineRef"))
+            ? List.of(new SiriJson.Journey("178-MAP-1", MiniGtfs.BUS_178, "Gabriel Péri", "IDFM:16001", null,
+                List.of(new SiriJson.Call("IDFM:16001", now.plusSeconds(120), now.plusSeconds(120)))))
+            : List.of())));
+        networkVehicleFeed.read();
+
+        // Around Faubourg de l'Arche, where it comes from
+        String box = "/api/v2/vehicles?minLat=48.89&minLon=2.23&maxLat=48.90&maxLon=2.25";
+        JsonNode answer = user.get(box).json();
+        assertThat(answer.path("complete").asBoolean()).isTrue();
+        assertThat(answer.path("lines")).singleElement().satisfies(line -> assertThat(line.path("id").asString()).isEqualTo(MiniGtfs.BUS_178));
+        assertThat(answer.path("vehicles")).singleElement().satisfies(vehicle -> {
+            assertThat(vehicle.path("id").asString()).isEqualTo("178-MAP-1");
+            assertThat(vehicle.path("path").asString()).isNotEmpty();
+            Instant arrives = Instant.parse(answer.path("at").asString()).plusSeconds(vehicle.path("stops").path(0).path(1).asLong());
+            assertThat(arrives).isBetween(now.plusSeconds(119), now.plusSeconds(121));
+        });
+
+        assertThat(user.get(box + "&modes=METRO,RER").json().path("vehicles")).isEmpty();
+        // Too wide for the buses, not for the trains
+        String region = "/api/v2/vehicles?minLat=48.5&minLon=2&maxLat=49&maxLon=2.8";
+        assertThat(user.get(region).status()).isEqualTo(400);
+        assertThat(user.get(region + "&modes=RER").status()).isEqualTo(200);
+        assertThat(EXTERNAL.requests("/prim/estimated-timetable")).extracting(request -> request.param("LineRef")).containsOnly("ALL");
+    }
+
+    @Test
     void tellsWhenVehiclesLeftAStopFromTheNetworkFeedOnly() {
         // A Noctilien measured leaving Châtelet a minute ago (a call already made, IDFM's new platform)
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);

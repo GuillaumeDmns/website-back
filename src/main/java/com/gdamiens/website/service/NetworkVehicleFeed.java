@@ -105,6 +105,11 @@ public class NetworkVehicleFeed {
         return Optional.ofNullable(current.lines().get(lineId)).map(json -> new Line(current.at(), json));
     }
 
+    /** When the current snapshot was read, empty when it is too old to be used */
+    public Optional<Instant> usableAt() {
+        return Optional.ofNullable(snapshot).map(Snapshot::at).filter(at -> !at.isBefore(clock.instant().minus(MAX_AGE)));
+    }
+
     /** Whether the whole network is asked here at all (not on the development machine) */
     public boolean enabled() {
         return enabled;

@@ -409,6 +409,17 @@ public class NetworkRepository {
     }
 
     /**
+     * @return the lines drawn through a box, every mode
+     */
+    public List<String> findRouteIdsInBox(double minLat, double minLon, double maxLat, double maxLon) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+            .addValue("minLat", minLat).addValue("minLon", minLon).addValue("maxLat", maxLat).addValue("maxLon", maxLon);
+        return jdbc.queryForList("""
+            SELECT DISTINCT p.route_id FROM gtfs.line_paths p
+            WHERE ST_Intersects(p.geom, ST_MakeEnvelope(:minLon, :minLat, :maxLon, :maxLat, 4326))""", params, String.class);
+    }
+
+    /**
      * @return GeoJSON LineString of each shape, slightly simplified (about 2 m)
      */
     public Map<String, String> findShapesAsGeoJson(Collection<String> shapeIds) {

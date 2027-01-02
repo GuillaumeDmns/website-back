@@ -72,6 +72,13 @@ public class TtlCache<K, V> {
         return Optional.of(Duration.ofNanos(Math.min(entry.createdAt + ttl.toNanos(), entry.renewedAt) - now));
     }
 
+    /** The value kept for [key], without loading it: empty when there is none yet or it has expired */
+    public Optional<V> ifPresent(K key) {
+        Entry<V> entry = entries.get(key);
+        return entry == null || !entry.value.isDone() || entry.value.isCompletedExceptionally() || entry.isExpired(nanoTime.getAsLong(), ttl)
+            ? Optional.empty() : Optional.ofNullable(entry.value.join());
+    }
+
     private V get(K key, Function<K, V> loader, Duration ttl, Function<V, Duration> goodFor) {
         long now = nanoTime.getAsLong();
         Entry<V> entry = entries.compute(key, (k, existing) ->

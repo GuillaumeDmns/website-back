@@ -1,0 +1,38 @@
+info:
+  name: "Vehicles in a box"
+  type: http
+  seq: 36
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/v2/vehicles?minLat=48.85&minLon=2.33&maxLat=48.87&maxLon=2.36&modes=METRO,RER,TRAM,BUS"
+  params:
+    - name: "minLat"
+      value: "48.85"
+      type: query
+    - name: "minLon"
+      value: "2.33"
+      type: query
+    - name: "maxLat"
+      value: "48.87"
+      type: query
+    - name: "maxLon"
+      value: "2.36"
+      type: query
+    - name: "modes"
+      value: "METRO,RER,TRAM,BUS"
+      type: query
+      description: "Tous par défaut"
+  auth: inherit
+
+docs:
+  content: |-
+    Véhicules de toutes les lignes dans un rectangle (ce que la carte d'accueil des apps montre quand on les demande), depuis la réponse PRIM du réseau entier seulement (jamais une requête par ligne). `path` : son chemin des prochaines minutes (polyligne encodée, 1e-5), depuis l'arrêt quitté ; `left` : quand il l'a quitté, en secondes depuis `at` (absent s'il attend à son premier arrêt) ; `stops` : `[index du point, arrivée, départ éventuel]`. `complete` : false tant que des lignes se préparent, à redemander après `max-age`. Rectangle de 0,2° au plus avec les bus, 5° sans. Toujours vide si `application.vehicles.network-feed` est à false (profil dev).
+  type: text/markdown
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

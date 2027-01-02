@@ -43,6 +43,7 @@ import com.gdamiens.website.utils.TtlCache;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
@@ -170,7 +171,13 @@ public class VehicleService {
     private final TrafficService trafficService;
 
     /** Scheduled trips of a line over a service day, for the lines with real vehicle journeys */
-    private final TtlCache<ScheduleKey, Schedule> schedules = new TtlCache<>(Duration.ofHours(6), 100);
+    private final TtlCache<ScheduleKey, Schedule> schedules = new TtlCache<>(Duration.ofHours(6), 200);
+
+    /**
+     * Usual rides alone ({@link Schedule#rides}) of every line: all the buses need, a thousand times lighter than their
+     * trips, which the map of the whole network's vehicles would have kept for hundreds of lines
+     */
+    private final TtlCache<ScheduleKey, Map<String, Duration>> rides = new TtlCache<>(Duration.ofHours(6), 3000);
 
     /** A line's load recalls the one before it up to this old: a little over the slowest pace a line is asked at */
     private static final Duration RECALLED = VehiclePacing.LONGEST.plusMinutes(1);
@@ -245,6 +252,7 @@ public class VehicleService {
     @EventListener(GtfsImportedEvent.class)
     public void onGtfsImported() {
         schedules.invalidateAll();
+        rides.invalidateAll();
         zoneStopAreas.clear();
         cache.invalidateAll();
         networkCache.invalidateAll();
@@ -271,6 +279,25 @@ public class VehicleService {
             return networkCache.get(new NetworkKey(lineId, line.at()), key -> load(lineId, line::journeys, "network"));
         }
         return cache.get(lineId, id -> load(id, () -> lineJourneys(id), "line"), pacing.interval(lineId));
+    }
+
+    /**
+     * @param snapshot when the network was read
+     * @param placedAt when the vehicles were placed: their progress is of then
+     */
+    record NetworkVehicles(Instant snapshot, Instant placedAt, List<Vehicle> vehicles) {
+    }
+
+    /**
+     * The line's vehicles in the whole network's snapshot, the same as {@link #getVehicles} gives for its page; empty when
+     * the snapshot lacks the line: never a request for the line alone, nor the line counted as watched
+     */
+    Optional<NetworkVehicles> getNetworkVehicles(String lineId) {
+        return networkFeed.line(lineId).map(line -> {
+            List<Vehicle> vehicles = networkCache.get(new NetworkKey(lineId, line.at()), key -> load(lineId, line::journeys, "network"));
+            Previous last = previous.get(lineId);
+            return new NetworkVehicles(line.at(), last == null ? clock.instant() : last.at(), vehicles);
+        });
     }
 
     /** The lines something is kept of from a load to the next */
@@ -794,7 +821,8 @@ public class VehicleService {
         vehicles = withPrevious(lineId, vehicles, perStop, now);
         // Not at the first answer missing the vehicles there were
         pacing.silent(lineId, journeys.isEmpty() && vehicles.isEmpty());
-        log.info("{} vehicles on line {} ({} journeys from the {} feed, {})", vehicles.size(), lineId, journeys.size(), source,
+        // Hundreds of lines a minute from the network's
+        log.atLevel("network".equals(source) ? Level.DEBUG : Level.INFO).log("{} vehicles on line {} ({} journeys from the {} feed, {})", vehicles.size(), lineId, journeys.size(), source,
             perStop ? "passages per stop" : "vehicle journeys, %d stray calls and %d terminus slots left out".formatted(
                 callCount(runs) - callCount(straight), straight.size() - journeysOnly.size()));
         return vehicles;
@@ -1266,7 +1294,8 @@ public class VehicleService {
      */
     private Map<String, Duration> rides(String lineId, Instant now) {
         try {
-            return schedules.get(new ScheduleKey(lineId, now.atZone(ParisTime.ZONE).toLocalDate()), this::loadSchedule).rides();
+            return rides.get(new ScheduleKey(lineId, now.atZone(ParisTime.ZONE).toLocalDate()),
+                key -> schedules.ifPresent(key).orElseGet(() -> loadSchedule(key)).rides());
         } catch (RuntimeException e) {
             log.warn("No schedule of line {}: {}", lineId, e.getMessage());
             return Map.of();
