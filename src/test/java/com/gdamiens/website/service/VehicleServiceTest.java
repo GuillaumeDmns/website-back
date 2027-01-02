@@ -646,6 +646,53 @@ class VehicleServiceTest {
         assertThat(service.getRun(TRAIN_LINE, "SNCF-2", null, null, null)).isEmpty();
     }
 
+    /** The call already made at N1, scheduled 6 min ago, measured leaving it [left] min from now */
+    private Consumer<ObjectNode> leftN1(int left) {
+        return journey -> {
+            ObjectNode recorded = journey.putObject("RecordedCalls").putArray("RecordedCall").addObject();
+            recorded.putObject("StopPointRef").put("value", "STIF:StopPoint:Q:6:");
+            recorded.put("AimedDepartureTime", at(-6).toString());
+            recorded.put("ActualDepartureTime", at(left).toString());
+        };
+    }
+
+    @Test
+    void aTrainLateAtItsLastStopIsNotPastTheNextOneItIsSaidOnTimeAt() {
+        // Left N1 4 min late, 2 min ago; said on time at N2, a minute ago, where it isn't recorded
+        trip("T-N", "123457", N1, -6, N2, -1, M, 2, A, 5, P, 9);
+        feed(train("B-1", "123457", call(N2, -1), call(M, 2), call(A, 5, 10), call(P, 9)), leftN1(-2));
+
+        Vehicle vehicle = single(service.getVehicles(TRAIN_LINE));
+
+        assertThat(vehicle.fromStopId()).isEqualTo(N1.id());
+        assertThat(vehicle.toStopId()).isEqualTo(N2.id());
+        assertThat(vehicle.delaySeconds()).isEqualTo(240);
+        // The delay measured on the next ones too, but where the feed says it later still
+        assertThat(vehicle.calls()).extracting(VehicleCall::expectedAt).containsExactly(at(3), at(6), at(10), at(13));
+        // Its page says the same: N2 not served yet
+        VehicleRun run = service.getRun(TRAIN_LINE, "B-1", null, null, null).orElseThrow();
+        assertThat(run.past()).extracting(PastCall::stopName).containsExactly("N1");
+        assertThat(run.next()).extracting(VehicleCall::stopName).containsExactly("N2", "M", "A", "Paris");
+    }
+
+    @Test
+    void aTrainLateAtItsLastStopKeepsItsTimesWhileTheyMayBeRight() {
+        // Left N1 4 min late; no stop over without it: it may have caught up, as the feed says
+        trip("T-N", "123457", N1, -6, N2, 1, M, 4, A, 7, P, 9);
+        feed(train("B-1", "123457", call(N2, 1), call(M, 4), call(P, 9)), leftN1(-2));
+
+        assertThat(single(service.getVehicles(TRAIN_LINE)).calls()).extracting(VehicleCall::expectedAt).containsExactly(at(1), at(4), at(9));
+    }
+
+    @Test
+    void aStopOverOnATrainThatLeftOnTimeIsServed() {
+        // Nothing says it is late: recorded a minute after it left, the stop is most likely behind it
+        trip("T-N", "123457", N1, -6, N2, -1, M, 2, A, 5, P, 9);
+        feed(train("B-1", "123457", call(N2, -1), call(M, 2), call(P, 9)), leftN1(-6));
+
+        assertThat(single(service.getVehicles(TRAIN_LINE)).calls()).extracting(VehicleCall::stopName).containsExactly("M", "Paris");
+    }
+
     @Test
     void aJourneyGivenByTwoProducersIsTheOneFollowed() {
         JsonNode root = JSON.readTree(SiriJson.estimatedTimetable(List.of(
